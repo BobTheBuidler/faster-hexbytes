@@ -35,11 +35,11 @@ extras_require = {
     ],
     "benchmark": [
         "pytest-benchmark",
-        "pytest-codspeed>=5,<5.1",
+        "pytest-codspeed>=5,<5.2",
         "eth-typing",
     ],
     "codspeed": [
-        "pytest-codspeed>=5,<5.1",
+        "pytest-codspeed>=5,<5.2",
         "eth-typing",
     ],
 }
