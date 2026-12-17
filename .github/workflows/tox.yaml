@@ -5,6 +5,8 @@ on:
     branches: [main, master]
     paths:
       - "**.py"
+      - "faster_hexbytes/**"
+      - "MANIFEST.in"
       - ".github/workflows/tox.yaml"
       - "pyproject.toml"
       - "setup.py"
@@ -13,6 +15,8 @@ on:
     branches: [main, master]
     paths:
       - "**.py"
+      - "faster_hexbytes/**"
+      - "MANIFEST.in"
       - ".github/workflows/tox.yaml"
       - "pyproject.toml"
       - "setup.py"
