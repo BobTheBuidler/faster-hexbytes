@@ -8,6 +8,7 @@
 *.egg-info
 dist
 build/**/*.py
+build/**/*.pyi
 build/**/*.typed
 build/**/*.o
 build/ops.txt
