@@ -46,6 +46,10 @@ def main() -> None:
         "pip",
         "install",
         "--upgrade",
+        # Without this, pip keeps an already installed build of the same version
+        # (a cached tox environment has one), and the import below would test
+        # that build instead of the wheel that was just built.
+        "--force-reinstall",
         str(wheel),
         "--progress-bar",
         "off",
