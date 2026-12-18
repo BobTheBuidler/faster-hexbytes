@@ -100,12 +100,15 @@ jobs:
             let body = '### Pytest Benchmark Diff\n\n';
             const repo = `${context.repo.owner}/${context.repo.repo}`;
             const branch = context.payload.pull_request ? context.payload.pull_request.head.ref : context.ref.replace('refs/heads/', '');
+            // Modules that are written in C. Every other benchmarked module is faster_hexbytes/<name>.py.
+            // Keep in step with scripts/benchmark/generate_benchmark_markdown.py.
+            const cModules = { _utils: 'faster_hexbytes/_utils.c' };
             for (const [submodule, groupDiffs] of Object.entries(diff)) {
               let submoduleFile = "unknown";
               let benchmarkFile = "unknown";
               const m = submodule.match(/^faster_hexbytes\.(.+)$/);
               if (m) {
-                submoduleFile = `faster_hexbytes/${m[1]}.py`;
+                submoduleFile = cModules[m[1]] || `faster_hexbytes/${m[1]}.py`;
                 benchmarkFile = `benchmarks/test_${m[1]}_benchmarks.py`;
               }
               const submoduleUrl = `https://github.com/${repo}/blob/${branch}/${submoduleFile}`;

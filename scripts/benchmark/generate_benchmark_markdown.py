@@ -1,6 +1,10 @@
 import os
 import json
 
+# Modules that are written in C. Every other benchmarked module is
+# faster_hexbytes/<name>.py. Keep in step with .github/workflows/benchmark.yaml.
+C_MODULES = {"_utils": "faster_hexbytes/_utils.c"}
+
 
 def main() -> None:
     diff_path = "pytest_benchmark_diff.json"
@@ -17,7 +21,8 @@ def main() -> None:
         diff = json.load(f)
 
     for submodule, groupDiffs in diff.items():
-        # Convert submodule name to submodule file path (e.g., faster_hexbytes.main -> faster_hexbytes/main.py)
+        # Convert submodule name to submodule file path (e.g., faster_hexbytes.main -> faster_hexbytes/main.py,
+        # faster_hexbytes._utils -> faster_hexbytes/_utils.c)
         submoduleFile = "unknown"
         benchmarkFile = "unknown"
         m = None
@@ -25,7 +30,7 @@ def main() -> None:
             m = submodule[len("faster_hexbytes.") :]
 
         if m:
-            submoduleFile = f"faster_hexbytes/{m}.py"
+            submoduleFile = C_MODULES.get(m, f"faster_hexbytes/{m}.py")
             benchmarkFile = f"benchmarks/test_{m}_benchmarks.py"
 
         submoduleUrl = f"https://github.com/{repo}/blob/{branch}/{submoduleFile}"
