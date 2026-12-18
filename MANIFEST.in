@@ -6,6 +6,9 @@ recursive-include tests *
 
 global-include *.pyi
 
+# hand-written C extension (build/*.c is generated and stays out)
+include faster_hexbytes/_hexbytes.c
+
 recursive-exclude * __pycache__
 recursive-exclude * *.py[co]
 prune .tox

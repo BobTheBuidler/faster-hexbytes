@@ -8,13 +8,17 @@ def test_compiled_extension_loaded() -> None:
     import importlib.machinery
     import sys
 
+    import faster_hexbytes._hexbytes as _hexbytes
+    import faster_hexbytes._utils as _utils
     import faster_hexbytes.main as main
 
-    module_path = main.__file__
-    assert module_path is not None
-    assert any(
-        module_path.endswith(suffix)
-        for suffix in importlib.machinery.EXTENSION_SUFFIXES
-    ), f"Expected compiled extension module, got {module_path!r}"
+    # main and _utils are compiled by mypyc, _hexbytes is the hand-written C module
+    for module in (main, _utils, _hexbytes):
+        module_path = module.__file__
+        assert module_path is not None
+        assert any(
+            module_path.endswith(suffix)
+            for suffix in importlib.machinery.EXTENSION_SUFFIXES
+        ), f"Expected compiled extension module, got {module_path!r}"
 
     assert "faster_hexbytes__mypyc" in sys.modules

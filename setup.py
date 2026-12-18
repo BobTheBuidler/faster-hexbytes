@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 import sys
+from glob import glob
 from setuptools import (
+    Extension,
     find_packages,
     setup,
 )
@@ -59,13 +61,27 @@ skip_mypyc = sys.version_info < (3, 9) or any(
     for cmd in ("sdist", "egg_info", "--name", "--version", "--help", "--help-commands")
 )
 
-if skip_mypyc:
-    ext_modules = []
-else:
-    ext_modules = mypycify(
-      ["faster_hexbytes/"],
-      group_name="faster_hexbytes",
-      strict_dunder_typing=True,
+# HexBytes itself is hand-written C (faster_hexbytes/_hexbytes.c). It does not go
+# through mypyc, and it is declared for every command, sdist included, so that its
+# source always ships.
+ext_modules = [
+    Extension(
+        "faster_hexbytes._hexbytes",
+        sources=["faster_hexbytes/_hexbytes.c"],
+        extra_compile_args=[] if sys.platform == "win32" else ["-O3"],
+    )
+]
+
+if not skip_mypyc:
+    ext_modules = (
+        mypycify(
+            # Every .py module of the package. Not the bare directory: mypyc would
+            # then try to compile the _hexbytes.pyi stub as well.
+            sorted(glob("faster_hexbytes/**/*.py", recursive=True)),
+            group_name="faster_hexbytes",
+            strict_dunder_typing=True,
+        )
+        + ext_modules
     )
 
 
@@ -113,6 +129,8 @@ setup(
     ),
     ext_modules=ext_modules,
     package_data={"faster_hexbytes": ["py.typed"]},
+    # the C source belongs in the sdist, not next to its compiled module in wheels
+    exclude_package_data={"faster_hexbytes": ["*.c"]},
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",
