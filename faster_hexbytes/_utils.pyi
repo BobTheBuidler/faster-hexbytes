@@ -1,10 +1,6 @@
 from typing import (
-    Callable,
-    Final,
     Union,
 )
-
-unhexlify: Final[Callable[..., bytes]]
 
 def to_bytes(val: Union[bytes, str, bytearray, bool, int, memoryview]) -> bytes:
     """

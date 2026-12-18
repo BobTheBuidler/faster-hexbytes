@@ -7,9 +7,10 @@
  *   _utils.c      to_bytes() and hexstr_to_bytes()
  *
  * Both turn hex text and integers into bytes, so the loops that do it live
- * here once.  So do the two pieces both modules need to keep the wording of
- * the errors mypyc-compiled code raises (the argument parser and the "X object
- * expected" message).
+ * here once.  So do the pieces both modules need to keep what callers saw of
+ * the mypyc-compiled code they replace: the wording of its errors (the
+ * argument parser and the "X object expected" message) and the traceback
+ * entries of its functions.
  *
  * Everything is `static`: each module compiles its own copy and the two
  * extension modules do not depend on each other at link time.
@@ -19,6 +20,7 @@
 #define FASTER_HEXBYTES_CONVERT_H
 
 #include <Python.h>
+#include <frameobject.h>   /* PyFrame_New */
 
 #include <stdint.h>
 #include <string.h>
@@ -38,17 +40,20 @@
 #  define HB_LIKELY(x) __builtin_expect(!!(x), 1)
 #  define HB_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #  define HB_NOINLINE __attribute__((noinline))
+#  define HB_COLD __attribute__((cold))
 #  define HB_ALWAYS_INLINE static inline __attribute__((always_inline))
 #elif defined(_MSC_VER)
 #  include <intrin.h>
 #  define HB_LIKELY(x) (x)
 #  define HB_UNLIKELY(x) (x)
 #  define HB_NOINLINE __declspec(noinline)
+#  define HB_COLD
 #  define HB_ALWAYS_INLINE static __forceinline
 #else
 #  define HB_LIKELY(x) (x)
 #  define HB_UNLIKELY(x) (x)
 #  define HB_NOINLINE
+#  define HB_COLD
 #  define HB_ALWAYS_INLINE static inline
 #endif
 
@@ -551,6 +556,95 @@ hb_parse_args(const char *fname, PyObject *const *names, PyObject *names_tuple, 
     }
     return 1;
 }
+
+/* ------------------------------------------------------------------------
+ * traceback entries
+ *
+ * A traceback lists the Python functions an exception passed through.  A C
+ * function is not in it unless it adds the entry itself, which is what
+ * mypyc-compiled functions do: an error raised in or passing through
+ * `to_bytes` shows a line "in to_bytes".  Both modules keep those entries,
+ * under the same function names.  The file and line they give are the C source
+ * and the line that noticed the error.
+ * ---------------------------------------------------------------------- */
+
+/*
+ * Port of mypyc's CPy_AddTraceback: add one entry (`filename`, `line`,
+ * `function`) to the traceback of the exception being raised.  `globals` is
+ * the dict of the module the function belongs to.  Call it with the exception
+ * set, on the way out of the function.
+ *
+ * The entry is a frame of an empty code object whose first line is `line`.
+ * mypyc creates that code object every time, which is most of what an entry
+ * costs; here each place that reports errors keeps its own in `*site` after
+ * the first time (it is never released, like everything else a module keeps).
+ * If the entry cannot be created (out of memory), the exception simply goes
+ * on without it.
+ */
+static HB_NOINLINE HB_COLD void
+hb_add_traceback(PyObject *globals, const char *filename, const char *function, int line,
+                 PyCodeObject **site)
+{
+    PyCodeObject *code;
+    PyFrameObject *frame = NULL;
+    /* creating a code object may run Python code (the codec for file names),
+       which must not happen with an exception set: put it aside meanwhile */
+#if PY_VERSION_HEX >= 0x030C0000
+    PyObject *exc = PyErr_GetRaisedException();
+#else
+    PyObject *type, *value, *tb;
+    PyErr_Fetch(&type, &value, &tb);
+#endif
+
+#ifdef Py_GIL_DISABLED
+    code = (PyCodeObject *)_Py_atomic_load_ptr(site);
+#else
+    code = *site;
+#endif
+    /* one place can report for two functions (a helper inlined into both):
+       the code object it kept is only good for the function it names */
+    if (code != NULL && PyUnicode_CompareWithASCIIString(code->co_name, function) == 0) {
+        Py_INCREF(code);
+    }
+    else {
+        const int keep = (code == NULL);
+        code = PyCode_NewEmpty(filename, function, line);
+        if (code != NULL && keep) {
+            Py_INCREF(code);   /* the reference `*site` holds */
+#ifdef Py_GIL_DISABLED
+            void *expected = NULL;
+            if (!_Py_atomic_compare_exchange_ptr(site, &expected, code)) {
+                Py_DECREF(code);   /* another thread was first; this one is used once */
+            }
+#else
+            *site = code;
+#endif
+        }
+    }
+    if (code != NULL) {
+        frame = PyFrame_New(PyThreadState_Get(), code, globals, NULL);
+        Py_DECREF(code);
+    }
+    if (frame == NULL) {
+        PyErr_Clear();
+    }
+#if PY_VERSION_HEX >= 0x030C0000
+    PyErr_SetRaisedException(exc);
+#else
+    PyErr_Restore(type, value, tb);
+#endif
+    if (frame != NULL) {
+        PyTraceBack_Here(frame);
+        Py_DECREF(frame);
+    }
+}
+
+/* Add the entry for this line, with this line's own place to keep the code object. */
+#define HB_TRACEBACK(globals, filename, function)                               \
+    do {                                                                        \
+        static PyCodeObject *hb_site = NULL;                                    \
+        hb_add_traceback(globals, filename, function, __LINE__, &hb_site);      \
+    } while (0)
 
 /* ------------------------------------------------------------------------
  * the off-switch

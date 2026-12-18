@@ -17,13 +17,19 @@
  *
  * The original route is the old function body, statement by statement, done
  * through the same objects as before (``hexstr[2:]``, ``str.encode``,
- * ``binascii.unhexlify``, ``int.bit_length``, ``int.to_bytes``, ``bytes(x)``),
- * including the places where mypyc-compiled code behaves differently from the
- * same lines run by the interpreter.  Whatever the direct route declines goes
- * there: subclasses of the supported types, invalid hex, negative numbers,
- * unsupported types.  Errors therefore come out of the code that always
- * produced them.  Setting FASTER_HEXBYTES_DISABLE_FASTPATH in the environment
- * sends every call down this route.
+ * ``int.bit_length``, ``int.to_bytes``, ``bytes(x)``), including the places
+ * where mypyc-compiled code behaves differently from the same lines run by the
+ * interpreter.  Whatever the direct route declines goes there: subclasses of
+ * the supported types, invalid hex, negative numbers, unsupported types.
+ * Errors therefore come out of the code that always produced them.  The one
+ * step done differently is the last one for hex text, ``unhexlify(ascii_hex)``:
+ * the digits are decoded here, and a character that is not a hex digit raises
+ * the ``binascii.Error`` that ``unhexlify`` raises for it.  Setting
+ * FASTER_HEXBYTES_DISABLE_FASTPATH in the environment sends every call down
+ * this route.
+ *
+ * An error raised in or passing through either function adds the function to
+ * the traceback, as the mypyc-compiled functions did: UT_RETURN_FAIL below.
  *
  * Deliberate differences from the mypyc-compiled module:
  *
@@ -33,12 +39,14 @@
  *     reference to the int: that was a leak in mypyc's runtime;
  *   - an int subclass whose ``__lt__`` raises gets that exception, where the
  *     compiled module aborted the interpreter;
- *   - the direct route does not look ``memoryview`` up in ``builtins`` and
- *     does not call ``binascii.unhexlify``, so replacing either at run time
- *     no longer changes what valid input converts to;
- *   - tracebacks no longer show ``_utils.py`` frames, and the module no longer
- *     carries the names its imports left behind (``Final``, ``Union``,
- *     ``binascii``).  ``unhexlify`` is still there.
+ *   - the direct route does not look ``memoryview`` up in ``builtins``, so
+ *     replacing that name no longer changes what a real memoryview converts to;
+ *   - ``binascii.unhexlify`` is not called any more, which only shows if it
+ *     was replaced before this package was imported;
+ *   - the traceback entries of the two functions give this file and its line
+ *     numbers instead of ``_utils.py`` and its line numbers;
+ *   - the module no longer carries the names its imports left behind
+ *     (``Final``, ``Union``, ``binascii``, ``unhexlify``).
  */
 
 #define PY_SSIZE_T_CLEAN
@@ -50,8 +58,9 @@
  * module state (one interpreter, set once at import)
  * ---------------------------------------------------------------------- */
 
+static PyObject *ut_globals = NULL;          /* this module's dict */
 static PyObject *ut_builtins = NULL;         /* the builtins module */
-static PyObject *ut_unhexlify = NULL;        /* binascii.unhexlify, captured at import */
+static PyObject *ut_binascii_error = NULL;   /* binascii.Error, captured at import */
 static PyObject *ut_int_bit_length = NULL;   /* int.bit_length */
 static PyObject *ut_int_to_bytes = NULL;     /* int.to_bytes */
 static PyObject *ut_zero = NULL;             /* 0 */
@@ -75,6 +84,18 @@ static PyObject *ut_kw_hexstr = NULL;
 static PyObject *ut_kwtuple_val = NULL;
 static PyObject *ut_kwtuple_hexstr = NULL;
 static int ut_fast_enabled = 0;
+
+/*
+ * UT_TRACEBACK("to_bytes") adds the entry "in to_bytes" for this line to the
+ * traceback of the error that is set; UT_RETURN_FAIL("to_bytes") does that and
+ * leaves the function with NULL.
+ */
+#define UT_TRACEBACK(function) HB_TRACEBACK(ut_globals, "faster_hexbytes/_utils.c", function)
+#define UT_RETURN_FAIL(function)                                                \
+    do {                                                                        \
+        UT_TRACEBACK(function);                                                 \
+        return NULL;                                                            \
+    } while (0)
 
 /* ------------------------------------------------------------------------
  * the direct route
@@ -192,15 +213,18 @@ ut_raise(PyObject *name, PyObject *message)
     return NULL;
 }
 
-/* bytes(val), which must hand back a bytes object */
+/* `return bytes(val)` in to_bytes(); bytes() must hand back a bytes object */
 static PyObject *
 ut_bytes_of(PyObject *val)
 {
     PyObject *res = PyObject_CallOneArg((PyObject *)&PyBytes_Type, val);
-    if (res != NULL && HB_UNLIKELY(!PyBytes_Check(res))) {
+    if (res == NULL) {
+        UT_RETURN_FAIL("to_bytes");
+    }
+    if (HB_UNLIKELY(!PyBytes_Check(res))) {
         hb_type_error("bytes", res);
         Py_DECREF(res);
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     return res;
 }
@@ -278,8 +302,8 @@ ut_swap_handled(PyObject *exc)
  * written: the name is looked up in builtins, the error is the one "being
  * handled" while that happens, and a match raises the ValueError.
  *
- * Called with the error set.  Takes over the reference to `padded`.  Always
- * returns NULL.
+ * Called with the error set, its traceback entry for the encode already
+ * added.  Takes over the reference to `padded`.  Always returns NULL.
  */
 static HB_NOINLINE PyObject *
 ut_encode_failed(PyObject *padded)
@@ -288,16 +312,20 @@ ut_encode_failed(PyObject *padded)
     PyObject *outer = ut_swap_handled(error);
 
     PyObject *decode_error = PyObject_GetAttr(ut_builtins, ut_str_UnicodeDecodeError);
-    if (decode_error != NULL) {
+    if (decode_error == NULL) {
+        UT_TRACEBACK("hexstr_to_bytes");
+    }
+    else {
         int matches = PyErr_GivenExceptionMatches((PyObject *)Py_TYPE(error), decode_error);
         Py_DECREF(decode_error);
         if (matches) {
             ut_raise(ut_str_ValueError,
                      PyUnicode_FromFormat(
                          "hex string %U may only contain [0-9a-fA-F] characters", padded));
+            UT_TRACEBACK("hexstr_to_bytes");
         }
         else {
-            ut_put_exception(Py_NewRef(error));
+            ut_put_exception(Py_NewRef(error));   /* as it is: no second entry */
         }
     }
 
@@ -317,7 +345,7 @@ ut_hexstr_original(PyObject *hexstr)
 
 #if PY_VERSION_HEX < 0x030C0000
     if (PyUnicode_READY(hexstr) < 0) {
-        return NULL;
+        UT_RETURN_FAIL("hexstr_to_bytes");
     }
 #endif
     /* if hexstr.startswith("0x") or hexstr.startswith("0X"): on the text
@@ -328,7 +356,7 @@ ut_hexstr_original(PyObject *hexstr)
                                             PyUnicode_GET_LENGTH(hexstr), -1);
     }
     if (prefixed < 0) {
-        return NULL;
+        UT_RETURN_FAIL("hexstr_to_bytes");
     }
     if (prefixed) {
         /* non_prefixed_hex = hexstr[2:] */
@@ -357,12 +385,12 @@ ut_hexstr_original(PyObject *hexstr)
             }
         }
         if (non_prefixed == NULL) {
-            return NULL;
+            UT_RETURN_FAIL("hexstr_to_bytes");
         }
 #if PY_VERSION_HEX < 0x030C0000
         if (PyUnicode_READY(non_prefixed) < 0) {
             Py_DECREF(non_prefixed);
-            return NULL;
+            UT_RETURN_FAIL("hexstr_to_bytes");
         }
 #endif
     }
@@ -381,7 +409,7 @@ ut_hexstr_original(PyObject *hexstr)
         padded = PyUnicode_Concat(ut_str_0, non_prefixed);
         Py_DECREF(non_prefixed);
         if (padded == NULL) {
-            return NULL;
+            UT_RETURN_FAIL("hexstr_to_bytes");
         }
     }
     else {
@@ -390,18 +418,31 @@ ut_hexstr_original(PyObject *hexstr)
 
     ascii = PyUnicode_AsASCIIString(padded);
     if (ascii == NULL) {
+        UT_TRACEBACK("hexstr_to_bytes");
         return ut_encode_failed(padded);
     }
     Py_DECREF(padded);
 
-    /* return unhexlify(ascii_hex) */
-    res = PyObject_CallOneArg(ut_unhexlify, ascii);
-    Py_DECREF(ascii);
-    if (res != NULL && HB_UNLIKELY(!PyBytes_Check(res))) {
-        hb_type_error("bytes", res);
-        Py_DECREF(res);
-        return NULL;
+    /*
+     * return unhexlify(ascii_hex)
+     *
+     * ascii_hex is never empty and always has an even length here, so the only
+     * thing unhexlify can object to is a character that is not a hex digit.
+     */
+    const Py_ssize_t nbytes = PyBytes_GET_SIZE(ascii) >> 1;
+    res = PyBytes_FromStringAndSize(NULL, nbytes);
+    if (res == NULL) {
+        Py_DECREF(ascii);
+        UT_RETURN_FAIL("hexstr_to_bytes");
     }
+    if (HB_UNLIKELY(!hb_hex_decode((unsigned char *)PyBytes_AS_STRING(res),
+                                   (const unsigned char *)PyBytes_AS_STRING(ascii), nbytes))) {
+        Py_DECREF(ascii);
+        Py_DECREF(res);
+        PyErr_SetString(ut_binascii_error, "Non-hexadecimal digit found");
+        UT_RETURN_FAIL("hexstr_to_bytes");
+    }
+    Py_DECREF(ascii);
     return res;
 }
 
@@ -428,7 +469,7 @@ ut_int_original(PyObject *val)
     int overflow = 0;
     long long small = PyLong_AsLongLongAndOverflow(val, &overflow);
     if (small == -1 && overflow == 0 && PyErr_Occurred()) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     const int unboxed = overflow == 0 && small <= unboxed_max && small >= -unboxed_max - 1;
     int negative;
@@ -439,40 +480,44 @@ ut_int_original(PyObject *val)
     else {
         negative = PyObject_RichCompareBool(val, ut_zero, Py_LT);
         if (negative < 0) {
-            return NULL;
+            UT_RETURN_FAIL("to_bytes");
         }
     }
     if (negative) {
         PyObject *text = unboxed ? PyUnicode_FromFormat("%lld", small) : PyObject_Str(val);
         if (text == NULL) {
-            return NULL;
+            UT_RETURN_FAIL("to_bytes");
         }
         PyObject *message =
             PyUnicode_FromFormat("Cannot convert negative integer %U to bytes", text);
         Py_DECREF(text);
-        return ut_raise(ut_str_ValueError, message);
+        ut_raise(ut_str_ValueError, message);
+        UT_RETURN_FAIL("to_bytes");
     }
 
     PyObject *bits_obj = PyObject_CallOneArg(ut_int_bit_length, val);
     if (bits_obj == NULL) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     Py_ssize_t bits = PyLong_AsSsize_t(bits_obj);
     Py_DECREF(bits_obj);
     if (bits == -1 && PyErr_Occurred()) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     Py_ssize_t length = (bits >> 3) + ((bits & 7) != 0);
     PyObject *length_obj = PyLong_FromSsize_t(length > 1 ? length : 1);
     if (length_obj == NULL) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     PyObject *res = PyObject_CallFunctionObjArgs(ut_int_to_bytes, val, length_obj, ut_str_big, NULL);
     Py_DECREF(length_obj);
-    if (res != NULL && HB_UNLIKELY(!PyBytes_Check(res))) {
+    if (res == NULL) {
+        UT_RETURN_FAIL("to_bytes");
+    }
+    if (HB_UNLIKELY(!PyBytes_Check(res))) {
         hb_type_error("bytes", res);
         Py_DECREF(res);
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     return res;
 }
@@ -485,7 +530,12 @@ ut_to_bytes_original(PyObject *val)
         return Py_NewRef(val);
     }
     if (PyUnicode_Check(val)) {
-        return ut_hexstr_original(val);
+        /* return hexstr_to_bytes(val) */
+        PyObject *res = ut_hexstr_original(val);
+        if (res == NULL) {
+            UT_RETURN_FAIL("to_bytes");
+        }
+        return res;
     }
     if (PyByteArray_Check(val)) {
         return ut_bytes_of(val);
@@ -500,12 +550,12 @@ ut_to_bytes_original(PyObject *val)
     /* isinstance(val, memoryview), the name looked up in builtins as before */
     PyObject *memoryview = PyObject_GetAttr(ut_builtins, ut_str_memoryview);
     if (memoryview == NULL) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     int is_memoryview = PyObject_IsInstance(val, memoryview);
     Py_DECREF(memoryview);
     if (is_memoryview < 0) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     if (is_memoryview) {
         return ut_bytes_of(val);
@@ -514,19 +564,21 @@ ut_to_bytes_original(PyObject *val)
     /* raise TypeError(f"Cannot convert {val!r} of type {type(val)} to bytes") */
     PyObject *shown = PyObject_CallMethodObjArgs(ut_fmt_repr, ut_str_format, val, ut_empty_str, NULL);
     if (shown == NULL) {
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     PyObject *type_shown = PyObject_CallMethodObjArgs(
         ut_fmt_plain, ut_str_format, (PyObject *)Py_TYPE(val), ut_empty_str, NULL);
     if (type_shown == NULL) {
         Py_DECREF(shown);
-        return NULL;
+        UT_RETURN_FAIL("to_bytes");
     }
     PyObject *message =
         PyUnicode_FromFormat("Cannot convert %U of type %U to bytes", shown, type_shown);
     Py_DECREF(shown);
     Py_DECREF(type_shown);
-    return ut_raise(ut_str_TypeError, message);
+    ut_raise(ut_str_TypeError, message);
+    UT_TRACEBACK("to_bytes");
+    return NULL;
 }
 
 /* ------------------------------------------------------------------------
@@ -565,8 +617,8 @@ ut_to_bytes(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs
 #ifdef Py_GIL_DISABLED
             res = ut_from_exporter(val);
 #else
-            return PyBytes_FromStringAndSize(PyByteArray_AS_STRING(val),
-                                             PyByteArray_GET_SIZE(val));
+            res = PyBytes_FromStringAndSize(PyByteArray_AS_STRING(val),
+                                            PyByteArray_GET_SIZE(val));
 #endif
         }
         else if (tp == &PyMemoryView_Type) {
@@ -579,7 +631,11 @@ ut_to_bytes(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_t nargs
             return res;
         }
         if (HB_UNLIKELY(PyErr_Occurred())) {
-            return NULL;
+            /* out of memory for the result */
+            if (tp == &PyUnicode_Type) {
+                UT_TRACEBACK("hexstr_to_bytes");
+            }
+            UT_RETURN_FAIL("to_bytes");
         }
     }
     return ut_to_bytes_original(val);
@@ -599,7 +655,7 @@ ut_hexstr_to_bytes(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_
     }
     if (HB_UNLIKELY(!PyUnicode_Check(hexstr))) {
         hb_type_error("str", hexstr);
-        return NULL;
+        UT_RETURN_FAIL("hexstr_to_bytes");
     }
     if (HB_LIKELY(ut_fast_enabled && PyUnicode_CheckExact(hexstr))) {
         PyObject *res = ut_from_hex(hexstr);
@@ -607,7 +663,7 @@ ut_hexstr_to_bytes(PyObject *Py_UNUSED(module), PyObject *const *args, Py_ssize_
             return res;
         }
         if (HB_UNLIKELY(PyErr_Occurred())) {
-            return NULL;
+            UT_RETURN_FAIL("hexstr_to_bytes");   /* out of memory for the result */
         }
     }
     return ut_hexstr_original(hexstr);
@@ -649,6 +705,11 @@ ut_init(PyObject *module)
     PyObject *binascii = NULL;
     int disabled;
 
+    ut_globals = Py_XNewRef(PyModule_GetDict(module));
+    if (ut_globals == NULL) {
+        return -1;
+    }
+
 #define UT_INTERN(var, text)                              \
     do {                                                  \
         var = PyUnicode_InternFromString(text);           \
@@ -688,14 +749,18 @@ ut_init(PyObject *module)
         return -1;
     }
 
-    /* unhexlify: Final = binascii.unhexlify */
+    /* the exception binascii.unhexlify raises for a character that is not a hex digit */
     binascii = PyImport_ImportModule("binascii");
     if (binascii == NULL) {
         return -1;
     }
-    ut_unhexlify = PyObject_GetAttrString(binascii, "unhexlify");
+    ut_binascii_error = PyObject_GetAttrString(binascii, "Error");
     Py_DECREF(binascii);
-    if (ut_unhexlify == NULL || PyModule_AddObjectRef(module, "unhexlify", ut_unhexlify) < 0) {
+    if (ut_binascii_error == NULL) {
+        return -1;
+    }
+    if (!PyExceptionClass_Check(ut_binascii_error)) {
+        PyErr_SetString(PyExc_TypeError, "binascii.Error is not an exception class");
         return -1;
     }
 

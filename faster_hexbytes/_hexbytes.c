@@ -41,8 +41,9 @@
  *   - calling those four with the wrong number of arguments, or unbound on an
  *     object that is not a HexBytes, still raises TypeError, but in CPython's
  *     wording for C methods instead of mypyc's.
- *   - tracebacks no longer show ``main.py`` frames for ``__new__`` and
- *     ``__getitem__``, and the class has its real docstring.
+ *   - the traceback entries of the methods (``__new__``, ``__getitem__``, ...)
+ *     give this file and its line numbers instead of ``main.py`` and its line
+ *     numbers (see HB_RETURN_FAIL below), and the class has its real docstring.
  *   - on GIL builds the class dict has ``__setattr__`` and ``__dict__`` entries
  *     of its own (see "keeping instances out of the cyclic garbage collector").
  */
@@ -82,6 +83,7 @@
  * module state (one interpreter, set once at import)
  * ---------------------------------------------------------------------- */
 
+static PyObject *hb_globals = NULL;          /* this module's dict */
 static PyTypeObject *HexBytes_Type = NULL;   /* the exact class */
 static PyObject *hb_bytes_new = NULL;        /* bytes.__new__ */
 static PyObject *hb_to_bytes = NULL;         /* faster_hexbytes._utils.to_bytes */
@@ -102,6 +104,18 @@ static int hb_fast_enabled = 0;              /* layout recognised and fast paths
 #if HB_UNTRACK
 static PyObject *hb_base_dict_descr = NULL;  /* hexbytes.HexBytes.__dict__['__dict__'] */
 #endif
+
+/*
+ * HB_RETURN_FAIL("__new__") leaves a method with NULL, after adding the entry
+ * "in __new__" for this line to the traceback of the error that is set: an
+ * error raised in or passing through a method names the method, as it did when
+ * the methods were compiled from Python.
+ */
+#define HB_RETURN_FAIL(function)                                                \
+    do {                                                                        \
+        HB_TRACEBACK(hb_globals, "faster_hexbytes/_hexbytes.c", function);      \
+        return NULL;                                                            \
+    } while (0)
 
 /* ------------------------------------------------------------------------
  * small helpers
@@ -459,19 +473,19 @@ hb_new_generic(PyObject *cls, PyObject *val)
     else {
         PyObject *raw = PyObject_CallOneArg(hb_to_bytes, val);
         if (raw == NULL) {
-            return NULL;
+            HB_RETURN_FAIL("__new__");
         }
         PyObject *stack[2] = {cls, raw};
         res = PyObject_Vectorcall(hb_bytes_new, stack, 2, NULL);
         Py_DECREF(raw);
     }
     if (res == NULL) {
-        return NULL;
+        HB_RETURN_FAIL("__new__");
     }
     if (HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
         hb_type_error("faster_hexbytes.main.HexBytes", res);
         Py_DECREF(res);
-        return NULL;
+        HB_RETURN_FAIL("__new__");
     }
     return res;
 }
@@ -579,9 +593,10 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     }
     else if (vt == &PyBytes_Type) {
         op = hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
-        if (HB_LIKELY(op != NULL)) {
-            hb_set_hash(op, hb_get_hash(val));
+        if (HB_UNLIKELY(op == NULL)) {
+            HB_RETURN_FAIL("__new__");
         }
+        hb_set_hash(op, hb_get_hash(val));
         return op;
     }
     else if (vt == &PyLong_Type) {
@@ -589,16 +604,17 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     }
     else if (vt == &PyBool_Type) {
         op = hb_alloc_for(sub, 1);
-        if (HB_LIKELY(op != NULL)) {
-            PyBytes_AS_STRING(op)[0] = (val == Py_True);
+        if (HB_UNLIKELY(op == NULL)) {
+            HB_RETURN_FAIL("__new__");
         }
+        PyBytes_AS_STRING(op)[0] = (val == Py_True);
         return op;
     }
     else if (vt == &PyByteArray_Type) {
 #ifdef Py_GIL_DISABLED
         op = hb_from_exporter(sub, val);
 #else
-        return hb_from_buffer(sub, PyByteArray_AS_STRING(val), PyByteArray_GET_SIZE(val));
+        op = hb_from_buffer(sub, PyByteArray_AS_STRING(val), PyByteArray_GET_SIZE(val));
 #endif
     }
     else if (vt == &PyMemoryView_Type) {
@@ -607,13 +623,13 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     else if (PyBytes_Check(val) && hb_plain_bytes_copy(vt)) {
         /* an instance of some bytes subclass (upstream hexbytes.HexBytes, one
            of our subclasses, ...): bytes.__new__(cls, val) copies its buffer */
-        return hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
+        op = hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
     }
     if (op != NULL) {
         return op;
     }
     if (HB_UNLIKELY(PyErr_Occurred())) {
-        return NULL;
+        HB_RETURN_FAIL("__new__");   /* out of memory for the new object */
     }
 generic:
     return hb_new_generic((PyObject *)cls, val);
@@ -726,10 +742,13 @@ hb_wrap_item(PyObject *self, PyObject *key, PyObject *item)
         res = PyObject_CallOneArg((PyObject *)cls, item);
     }
     Py_DECREF(item);
-    if (res != NULL && HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
+    if (res == NULL) {
+        HB_RETURN_FAIL("__getitem__");
+    }
+    if (HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
         hb_type_error("faster_hexbytes.main.HexBytes", res);
         Py_DECREF(res);
-        return NULL;
+        HB_RETURN_FAIL("__getitem__");
     }
     return res;
 }
@@ -753,7 +772,10 @@ hb_subscript(PyObject *self, PyObject *key)
 {
     if (!PySlice_Check(key) || HB_UNLIKELY(!hb_fast_enabled)) {
         PyObject *item = PyBytes_Type.tp_as_mapping->mp_subscript(self, key);
-        if (item == NULL || PyLong_Check(item)) {
+        if (HB_UNLIKELY(item == NULL)) {
+            HB_RETURN_FAIL("__getitem__");
+        }
+        if (PyLong_Check(item)) {
             return item;
         }
         return hb_wrap_item(self, key, item);
@@ -763,7 +785,7 @@ hb_subscript(PyObject *self, PyObject *key)
        only then look at the class, in the order the original does */
     Py_ssize_t start, stop, step;
     if (PySlice_Unpack(key, &start, &stop, &step) < 0) {
-        return NULL;
+        HB_RETURN_FAIL("__getitem__");
     }
     Py_ssize_t n = PySlice_AdjustIndices(PyBytes_GET_SIZE(self), &start, &stop, step);
     if (n < 0) {
@@ -785,14 +807,15 @@ hb_subscript(PyObject *self, PyObject *key)
         /* cls(slice), whatever cls makes of it */
         PyObject *item = PyBytes_FromStringAndSize(NULL, n);
         if (item == NULL) {
-            return NULL;
+            HB_RETURN_FAIL("__getitem__");
         }
         hb_copy_slice(PyBytes_AS_STRING(item), src, start, step, n);
         return hb_wrap_item(self, key, item);
     }
-    if (HB_LIKELY(op != NULL)) {
-        hb_copy_slice(PyBytes_AS_STRING(op), src, start, step, n);
+    if (HB_UNLIKELY(op == NULL)) {
+        HB_RETURN_FAIL("__getitem__");
     }
+    hb_copy_slice(PyBytes_AS_STRING(op), src, start, step, n);
     return op;
 }
 
@@ -800,19 +823,22 @@ hb_subscript(PyObject *self, PyObject *key)
  * __repr__ / to_0x_hex
  * ---------------------------------------------------------------------- */
 
-/* `prefix + self.hex() + suffix`, through the dynamic `self.hex()` lookup */
+/*
+ * `prefix + self.hex() + suffix`, through the dynamic `self.hex()` lookup.
+ * `function` is the method this is done for: the name an error is reported under.
+ */
 static HB_NOINLINE PyObject *
-hb_hex_generic(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
+hb_hex_generic(PyObject *self, const char *function, const char *prefix, Py_ssize_t prefix_len,
                const char *suffix, Py_ssize_t suffix_len)
 {
     PyObject *hex = PyObject_CallMethodNoArgs(self, hb_str_hex);
     if (hex == NULL) {
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     if (!PyUnicode_Check(hex)) {
         hb_type_error("str", hex);
         Py_DECREF(hex);
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     PyObject *res = NULL;
     int direct = PyUnicode_CheckExact(hex);
@@ -834,6 +860,9 @@ hb_hex_generic(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
         res = PyUnicode_FromFormat("%s%U%s", prefix, hex, suffix);
     }
     Py_DECREF(hex);
+    if (res == NULL) {
+        HB_RETURN_FAIL(function);
+    }
     return res;
 }
 
@@ -861,16 +890,17 @@ hb_plain_hex(PyObject *self)
 }
 
 static inline PyObject *
-hb_hex_direct(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
+hb_hex_direct(PyObject *self, const char *function, const char *prefix, Py_ssize_t prefix_len,
               const char *suffix, Py_ssize_t suffix_len)
 {
     Py_ssize_t n = PyBytes_GET_SIZE(self);
     if (HB_UNLIKELY(n > (PY_SSIZE_T_MAX - prefix_len - suffix_len) / 2)) {
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        HB_RETURN_FAIL(function);
     }
     PyObject *res = PyUnicode_New(prefix_len + 2 * n + suffix_len, 127);
     if (HB_UNLIKELY(res == NULL)) {
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     unsigned char *p = PyUnicode_1BYTE_DATA(res);
     memcpy(p, prefix, (size_t)prefix_len);
@@ -883,18 +913,18 @@ static PyObject *
 hb_repr(PyObject *self)
 {
     if (HB_LIKELY(hb_plain_hex(self))) {
-        return hb_hex_direct(self, "HexBytes('0x", 12, "')", 2);
+        return hb_hex_direct(self, "__repr__", "HexBytes('0x", 12, "')", 2);
     }
-    return hb_hex_generic(self, "HexBytes('0x", 12, "')", 2);
+    return hb_hex_generic(self, "__repr__", "HexBytes('0x", 12, "')", 2);
 }
 
 static PyObject *
 hb_to_0x_hex(PyObject *self, PyObject *Py_UNUSED(ignored))
 {
     if (HB_LIKELY(hb_plain_hex(self))) {
-        return hb_hex_direct(self, "0x", 2, "", 0);
+        return hb_hex_direct(self, "to_0x_hex", "0x", 2, "", 0);
     }
-    return hb_hex_generic(self, "0x", 2, "", 0);
+    return hb_hex_generic(self, "to_0x_hex", "0x", 2, "", 0);
 }
 
 /* ------------------------------------------------------------------------
@@ -917,9 +947,13 @@ hb_reduce(PyObject *self, PyObject *Py_UNUSED(ignored))
         }
     }
     if (raw == NULL) {
-        return NULL;
+        HB_RETURN_FAIL("__reduce__");
     }
-    return Py_BuildValue("(O(ON))", hb_bytes_new, (PyObject *)Py_TYPE(self), raw);
+    PyObject *res = Py_BuildValue("(O(ON))", hb_bytes_new, (PyObject *)Py_TYPE(self), raw);
+    if (res == NULL) {
+        HB_RETURN_FAIL("__reduce__");
+    }
+    return res;
 }
 
 /* ------------------------------------------------------------------------
@@ -1102,6 +1136,11 @@ hb_init_type(PyObject *module)
     PyObject *base = NULL, *bases = NULL, *name = NULL;
     PyTypeObject *tp = NULL;
     int disabled;
+
+    hb_globals = Py_XNewRef(PyModule_GetDict(module));
+    if (hb_globals == NULL) {
+        goto error;
+    }
 
 #define HB_INTERN(var, text)                              \
     do {                                                  \
