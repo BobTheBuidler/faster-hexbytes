@@ -1,15 +1,17 @@
 """
-Differential tests for the C implementation of ``HexBytes``.
+Differential tests for the C implementations of ``HexBytes`` and ``to_bytes``.
 
 ``ReferenceHexBytes`` is the class body ``faster_hexbytes.main`` had while it was
-still written in Python. Every scenario below runs against both classes, and the
-outcomes (values, result types, instance attributes, exception types and
-messages) must be identical.
+still written in Python, and ``reference_to_bytes`` / ``reference_hexstr_to_bytes``
+are the functions ``faster_hexbytes._utils`` had. Every scenario below runs
+against both implementations, and the outcomes (values, result types, instance
+attributes, exception types and messages) must be identical.
 """
 import pytest
 from array import (
     array,
 )
+import binascii
 import copy
 import enum
 import gc
@@ -30,11 +32,66 @@ from faster_hexbytes import (
     HexBytes,
 )
 import faster_hexbytes._hexbytes as c_impl
+import faster_hexbytes._utils as c_utils
 from faster_hexbytes._utils import (
+    hexstr_to_bytes,
     to_bytes,
 )
 
 _bytes_new = bytes.__new__
+
+
+def reference_to_bytes(val: Any) -> bytes:
+    """
+    The pure-Python function the C ``to_bytes`` replaced.
+    """
+    if isinstance(val, bytes):
+        return val
+    elif isinstance(val, str):
+        return reference_hexstr_to_bytes(val)
+    elif isinstance(val, bytearray):
+        return bytes(val)
+    elif isinstance(val, bool):
+        return b"\x01" if val else b"\x00"
+    elif isinstance(val, int):
+        # Note that this int check must come after the bool check, because
+        #   isinstance(True, int) is True
+        if val < 0:
+            raise ValueError(f"Cannot convert negative integer {val} to bytes")
+        else:
+            return val.to_bytes(max(1, (val.bit_length() + 7) // 8), "big")
+    elif isinstance(val, memoryview):
+        return bytes(val)
+    else:
+        raise TypeError(f"Cannot convert {val!r} of type {type(val)} to bytes")
+
+
+def reference_hexstr_to_bytes(hexstr: str) -> bytes:
+    """
+    The pure-Python function the C ``hexstr_to_bytes`` replaced.
+    """
+    if hexstr.startswith("0x") or hexstr.startswith("0X"):
+        non_prefixed_hex = hexstr[2:]
+    else:
+        non_prefixed_hex = hexstr
+
+    if not non_prefixed_hex:
+        return b""
+
+    # if the hex string is odd-length, then left-pad it to an even length
+    if len(non_prefixed_hex) & 1:
+        padded_hex = "0" + non_prefixed_hex
+    else:
+        padded_hex = non_prefixed_hex
+
+    try:
+        ascii_hex = padded_hex.encode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"hex string {padded_hex} may only contain [0-9a-fA-F] characters"
+        )
+    else:
+        return binascii.unhexlify(ascii_hex)
 
 
 class ReferenceHexBytes(upstream.HexBytes):
@@ -47,7 +104,7 @@ class ReferenceHexBytes(upstream.HexBytes):
             return val
         elif isinstance(val, bytes):
             return _bytes_new(cls, val)
-        bytesval = to_bytes(val)
+        bytesval = reference_to_bytes(val)
         return _bytes_new(cls, bytesval)
 
     def __getitem__(self, key: Any) -> Any:
@@ -206,6 +263,7 @@ def fast_paths_as_expected() -> Iterator[None]:
     still pass every comparison in this module.
     """
     assert c_impl._fast_paths_enabled() is FAST_PATHS_EXPECTED
+    assert c_utils._fast_paths_enabled() is FAST_PATHS_EXPECTED
     yield
     assert c_impl._fast_paths_enabled() is FAST_PATHS_EXPECTED
 
@@ -244,6 +302,20 @@ def compare(scenario: Callable[[Family], Any]) -> Any:
     result = scenario(C)
     assert describe(result, C) == describe(scenario(R), R)
     return result
+
+
+def conversion(val: Any) -> Any:
+    """
+    Require ``to_bytes(val)`` to match its reference, and return the outcome.
+
+    For text, ``hexstr_to_bytes`` has to give that same outcome too.
+    """
+    got = outcome(C, to_bytes, val)
+    assert got == outcome(R, reference_to_bytes, val), repr(val)
+    if isinstance(val, str):
+        assert outcome(C, hexstr_to_bytes, val) == got, repr(val)
+        assert outcome(R, reference_hexstr_to_bytes, val) == got, repr(val)
+    return got
 
 
 def make(cls: Any, raw: bytes) -> Any:
@@ -341,6 +413,24 @@ def constructor_inputs() -> List[Any]:
     ]
 
 
+def test_to_bytes_matches_reference() -> None:
+    for val in constructor_inputs():
+        got = conversion(val)
+        if got[0] == "returned":
+            # the one thing the constructor comparison below cannot see: what
+            # comes back is a plain bytes object unless bytes went in
+            kind = "bytes" if not isinstance(val, bytes) else type(val).__name__
+            assert got[1][0] == kind, repr(val)
+
+
+def test_to_bytes_returns_bytes_objects_as_they_are() -> None:
+    for val in (b"", b"abc", BytesSubclass(b"xy"), BytesSubclassWithDunder(b"xy")):
+        assert to_bytes(val) is val
+    for shape in SHAPES:
+        obj = make(C[shape], b"\x01\x02")
+        assert to_bytes(obj) is obj
+
+
 @pytest.mark.parametrize("shape", SHAPES)
 def test_constructor_matches_reference(shape: str) -> None:
     for val in constructor_inputs():
@@ -383,8 +473,10 @@ def test_hex_strings_of_every_length() -> None:
                 text = prefix + digits
                 got = outcome(C, HexBytes, text)
                 assert got == outcome(R, ReferenceHexBytes, text), text
+                converted = conversion(text)
                 if len(digits) % 2 == 0:
                     assert got == ("returned", ("exact", raw, [])), text
+                    assert converted == ("returned", ("bytes", raw, [])), text
 
 
 def test_invalid_character_at_every_position() -> None:
@@ -400,6 +492,7 @@ def test_invalid_character_at_every_position() -> None:
                     got = outcome(C, HexBytes, text)
                     assert got == outcome(R, ReferenceHexBytes, text), repr(text)
                     assert got[0] == "raised", repr(text)
+                    assert conversion(text) == got, repr(text)
 
 
 def test_every_character_as_a_hex_digit() -> None:
@@ -407,6 +500,7 @@ def test_every_character_as_a_hex_digit() -> None:
         for text in (chr(code) + "a", "a" + chr(code), "0x" + "ab" * 20 + chr(code)):
             got = outcome(C, HexBytes, text)
             assert got == outcome(R, ReferenceHexBytes, text), repr(text)
+            conversion(text)
 
 
 def test_integers_of_every_bit_length() -> None:
@@ -416,11 +510,17 @@ def test_integers_of_every_bit_length() -> None:
         for val in (top - 1, top, top + 1, top | rng.getrandbits(bits), -top):
             got = outcome(C, HexBytes, val)
             assert got == outcome(R, ReferenceHexBytes, val), val
+            converted = conversion(val)
             if val >= 0:
                 size = (val.bit_length() + 7) // 8 or 1
                 assert got == ("returned", ("exact", val.to_bytes(size, "big"), []))
+                assert converted == (
+                    "returned",
+                    ("bytes", val.to_bytes(size, "big"), []),
+                )
             else:
                 assert got[:2] == ("raised", "ValueError")
+                assert converted == got
 
 
 def test_every_slice_of_a_short_value() -> None:
