@@ -5,7 +5,8 @@ Differential tests for the C implementations of ``HexBytes`` and ``to_bytes``.
 still written in Python, and ``reference_to_bytes`` / ``reference_hexstr_to_bytes``
 are the functions ``faster_hexbytes._utils`` had. Every scenario below runs
 against both implementations, and the outcomes (values, result types, instance
-attributes, exception types and messages) must be identical.
+attributes, exception types and messages, the functions named in tracebacks) must
+be identical.
 """
 import pytest
 from array import (
@@ -24,6 +25,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Optional,
 )
 
 import hexbytes.main as upstream
@@ -877,6 +879,111 @@ def test_bytes_dunder_patched_on_the_class(monkeypatch: pytest.MonkeyPatch) -> N
         return during, [obj.__reduce__()[1][1], copy.copy(obj), family["Plain"](obj)]
 
     compare(scenario)
+
+
+REFERENCE_FUNCTIONS = {
+    reference_to_bytes.__code__: "to_bytes",
+    reference_hexstr_to_bytes.__code__: "hexstr_to_bytes",
+    ReferenceHexBytes.__new__.__code__: "__new__",
+    ReferenceHexBytes.__getitem__.__code__: "__getitem__",
+    ReferenceHexBytes.__repr__.__code__: "__repr__",
+    ReferenceHexBytes.to_0x_hex.__code__: "to_0x_hex",
+    ReferenceHexBytes.__reduce__.__code__: "__reduce__",
+}
+C_SOURCES = ("faster_hexbytes/_utils.c", "faster_hexbytes/_hexbytes.c")
+
+
+def passed_through(fn: Callable[..., Any], *args: Any) -> Optional[List[str]]:
+    """
+    The functions under test in the traceback of the error ``fn(*args)`` raises.
+
+    Outermost first, and ``None`` when nothing is raised. A Python function is in
+    a traceback by itself; the C functions have to add their own entries.
+    """
+    try:
+        fn(*args)
+    except Exception as exc:
+        names = []
+        tb = exc.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            if code in REFERENCE_FUNCTIONS:
+                names.append(REFERENCE_FUNCTIONS[code])
+            elif code.co_filename in C_SOURCES:
+                names.append(code.co_name)
+            tb = tb.tb_next
+        return names
+    return None
+
+
+def test_tracebacks_name_the_functions_an_error_passed_through() -> None:
+    # pinned, so that two empty lists cannot pass for a match below
+    assert passed_through(to_bytes, -1) == ["to_bytes"]
+    assert passed_through(to_bytes, 1.5) == ["to_bytes"]
+    assert passed_through(to_bytes, "0xzz") == ["to_bytes", "hexstr_to_bytes"]
+    assert passed_through(to_bytes, "0x\u0661") == ["to_bytes", "hexstr_to_bytes"]
+    assert passed_through(hexstr_to_bytes, "zz") == ["hexstr_to_bytes"]
+    assert passed_through(hexstr_to_bytes, 5) == ["hexstr_to_bytes"]
+    assert passed_through(HexBytes, "0xzz") == [
+        "__new__",
+        "to_bytes",
+        "hexstr_to_bytes",
+    ]
+    assert passed_through(HexBytes, -1) == ["__new__", "to_bytes"]
+    assert passed_through(HexBytes.__new__, HexBytes, 1.5) == ["__new__", "to_bytes"]
+    assert passed_through(make(HexBytes, b"ab").__getitem__, 5) == ["__getitem__"]
+    # a call that is turned down before the function body starts names nothing
+    assert passed_through(to_bytes) == []
+    assert passed_through(HexBytes) == []
+    assert passed_through(to_bytes, b"ab") is None
+
+    for val in constructor_inputs():
+        want = passed_through(reference_to_bytes, val)
+        assert passed_through(to_bytes, val) == want, repr(val)
+        if isinstance(val, str):
+            assert passed_through(hexstr_to_bytes, val) == passed_through(
+                reference_hexstr_to_bytes, val
+            ), repr(val)
+        for shape in SHAPES:
+            want = passed_through(R[shape], val)
+            assert passed_through(C[shape], val) == want, (shape, val)
+            want = passed_through(ReferenceHexBytes.__new__, R[shape], val)
+            got = passed_through(HexBytes.__new__, C[shape], val)
+            assert got == want, (shape, val)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_tracebacks_of_the_methods_match_reference(shape: str) -> None:
+    def scenario(family: Family) -> Any:
+        results: List[Any] = []
+        for raw in (b"", b"a", bytes(range(40))):
+            obj = make(family[shape], raw)
+            results += [passed_through(obj.__getitem__, key) for key in KEYS]
+            results += [
+                passed_through(lambda obj=obj, key=key: obj[key]) for key in KEYS
+            ]
+
+        class Broken(family[shape]):  # type: ignore[misc]
+            def hex(self, *args: Any) -> str:
+                raise KeyError("from hex")
+
+            def __bytes__(self) -> bytes:
+                raise KeyError("from __bytes__")
+
+            def __init__(self, val: Any) -> None:
+                raise KeyError("from __init__")
+
+        broken = make(Broken, b"abc")
+        results.append(passed_through(repr, broken))
+        results.append(passed_through(broken.to_0x_hex))
+        results.append(passed_through(broken.__reduce__))
+        results.append(passed_through(broken.__getitem__, slice(1, 2)))
+        return results
+
+    results = compare(scenario)
+    assert ["__getitem__"] in results
+    if shape != "WithGetattribute":
+        assert results[-4:-1] == [["__repr__"], ["to_0x_hex"], ["__reduce__"]]
 
 
 def test_results_must_be_hexbytes() -> None:

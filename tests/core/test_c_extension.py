@@ -6,6 +6,7 @@ counting and behaviour under threads. Whether their results are right is the
 business of ``test_reference_equivalence.py``.
 """
 import pytest
+import binascii
 import copy
 import gc
 import operator
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+import traceback
 from typing import (
     Any,
     Callable,
@@ -147,6 +149,156 @@ def test_to_bytes_call_forms() -> None:
         assert message_of(c_utils.hexstr_to_bytes, val) == (
             f"str object expected; got {shown}"
         )
+
+
+def test_invalid_hex_raises_what_unhexlify_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The functions decode hex themselves and do not call ``binascii.unhexlify``.
+
+    A character that is not a hex digit still raises that function's error.
+    """
+    with pytest.raises(binascii.Error) as wanted:
+        binascii.unhexlify(b"zz")
+    for text in ("zz", "0xzz", "0x" + "ab" * 40 + "g0", StrSubclass("0xzz")):
+        for function in (c_utils.to_bytes, c_utils.hexstr_to_bytes, HexBytes):
+            with pytest.raises(binascii.Error) as raised:
+                function(text)
+            assert type(raised.value) is binascii.Error
+            assert raised.value.args == wanted.value.args
+
+    assert not hasattr(c_utils, "unhexlify")
+    monkeypatch.setattr(binascii, "unhexlify", lambda data: b"replaced")
+    for text in ("0x0a0b", StrSubclass("0x0a0b")):
+        assert c_utils.to_bytes(text) == b"\n\x0b"
+        assert c_utils.hexstr_to_bytes(text) == b"\n\x0b"
+        assert HexBytes(text) == b"\n\x0b"
+
+
+def test_traceback_entries_point_into_the_c_sources() -> None:
+    """
+    Which functions an error names is compared with the Python reference in
+    ``test_reference_equivalence.py``; this is about what an entry holds.
+    """
+    modules = {
+        "faster_hexbytes/_utils.c": "faster_hexbytes._utils",
+        "faster_hexbytes/_hexbytes.c": "faster_hexbytes._hexbytes",
+    }
+    repo = Path(__file__).parents[2]
+    calls: List[Any] = [
+        (c_utils.to_bytes, -1),
+        (c_utils.to_bytes, 1.5),
+        (c_utils.to_bytes, "0xzz"),
+        (c_utils.to_bytes, "0x\u0661"),
+        (c_utils.to_bytes, StrSubclass("0xzz")),
+        (c_utils.hexstr_to_bytes, 5),
+        (HexBytes, "0xzz"),
+        (HexBytes.__new__, Sub, -1),
+        (operator.getitem, HexBytes(b"ab"), 5),
+        (operator.getitem, Sub(b"ab"), "key"),
+        (repr, SubWithBrokenHex(b"ab")),
+        (operator.methodcaller("to_0x_hex"), SubWithBrokenHex(b"ab")),
+    ]
+    for number, (function, *args) in enumerate(calls):
+        with pytest.raises(Exception) as raised:
+            function(*args)
+        seen = 0
+        tb = raised.value.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            if code.co_filename in modules:
+                seen += 1
+                assert tb.tb_frame.f_globals["__name__"] == modules[code.co_filename]
+                assert tb.tb_lineno == code.co_firstlineno > 0
+                source = repo / code.co_filename
+                if source.is_file():
+                    # the line is the one in the C source that noticed the error
+                    line = source.read_text().splitlines()[tb.tb_lineno - 1]
+                    assert (
+                        f'("{code.co_name}");' in line or "_FAIL(function);" in line
+                    ), (number, tb.tb_lineno, line)
+            tb = tb.tb_next
+        assert seen, number
+        text = "".join(traceback.format_exception(raised.value))
+        assert f'File "{code_file(raised.value)}", line ' in text, number
+
+
+def code_file(exc: BaseException) -> str:
+    """
+    The file named by the innermost traceback entry of ``exc``.
+    """
+    tb = exc.__traceback__
+    assert tb is not None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_frame.f_code.co_filename
+
+
+FIRST_ERRORS_IN_THREADS = """
+import threading
+import traceback
+
+from faster_hexbytes import HexBytes
+from faster_hexbytes._utils import to_bytes
+
+THREADS = 8
+start = threading.Barrier(THREADS)
+seen = []
+
+
+def names(function, *args):
+    try:
+        function(*args)
+    except Exception as exc:
+        return [
+            entry.name
+            for entry in traceback.extract_tb(exc.__traceback__)
+            if entry.filename.startswith("faster_hexbytes/")
+        ]
+
+
+def work():
+    start.wait()
+    for _ in range(50):
+        seen.append(
+            [
+                names(to_bytes, -1),
+                names(to_bytes, "0xzz"),
+                names(HexBytes, 1.5),
+                names(HexBytes(b"ab").__getitem__, 5),
+            ]
+        )
+
+
+workers = [threading.Thread(target=work) for _ in range(THREADS)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+want = [
+    ["to_bytes"],
+    ["to_bytes", "hexstr_to_bytes"],
+    ["__new__", "to_bytes"],
+    ["__getitem__"],
+]
+assert seen == [want] * (THREADS * 50), [got for got in seen if got != want][:3]
+"""
+
+
+def test_first_errors_raised_in_several_threads_at_once() -> None:
+    """
+    Each place in the C code that reports an error keeps its traceback entry
+    after the first time. Here the first time happens in several threads at once,
+    in a fresh interpreter so that no place has reported anything yet.
+    """
+    completed = subprocess.run(
+        [sys.executable, "-c", FIRST_ERRORS_IN_THREADS],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout
 
 
 def run_reference_suite(prelude: str = "", **environment: str) -> None:
