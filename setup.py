@@ -9,7 +9,7 @@ from setuptools import (
 from mypyc.build import mypycify
 
 
-version = "1.3.9"
+version = "1.3.10"
 hexbytes_version = "1.3.1"
 
 extras_require = {
