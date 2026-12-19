@@ -17,7 +17,7 @@ extras_require = {
         "build>=0.9.0",
         "bump_my_version>=0.19.0",
         "ipython",
-        "mypy==2.4.0",
+        "mypy==2.5.0",
         "pre-commit>=3.4.0",
         "tox>=4.0.0",
         "twine",

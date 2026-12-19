@@ -111,20 +111,20 @@ PyObject *CPyInit_faster_hexbytes(void)
             if (modname == NULL) {
                     modname = PyUnicode_FromString("faster_hexbytes");
                     if (modname == NULL) CPyError_OutOfMemory();
-                }
-                PyObject_DelItem(PyImport_GetModuleDict(), modname);
-                PyErr_Clear();
-                Py_DECREF(modname);
-                if (initializing_spec != NULL) {
-                        CPyImport_EndInitializing(initializing_spec);
-                        PyErr_Clear();
-                    }
-                    Py_CLEAR(CPyModule_faster_hexbytes__internal);
-                    PyErr_Restore(exc_type, exc_val, exc_tb);
             }
-            return NULL;
-        }
-        
+            PyObject_DelItem(PyImport_GetModuleDict(), modname);
+            PyErr_Clear();
+            Py_DECREF(modname);
+            if (initializing_spec != NULL) {
+                    CPyImport_EndInitializing(initializing_spec);
+                    PyErr_Clear();
+            }
+            Py_CLEAR(CPyModule_faster_hexbytes__internal);
+            PyErr_Restore(exc_type, exc_val, exc_tb);
+    }
+    return NULL;
+}
+
 char CPyDef_faster_hexbytes_____top_level__(void) {
     void *cpy_r_r0;
     PyObject *cpy_r_r1;
@@ -320,111 +320,111 @@ CPyL21: ;
     CPy_DECREF(cpy_r_r33);
     goto CPyL13;
 }
-        static PyMethodDef mainmodule_methods[] = {
-            {NULL, NULL, 0, NULL}
-        };
-        
-        static int CPyExec_faster_hexbytes___main__impl(PyObject *module)
-        {
-            PyObject* modname = NULL;
-            modname = PyObject_GetAttrString((PyObject *)CPyModule_faster_hexbytes___main__internal, "__name__");
-            CPyStatic_main___globals = PyModule_GetDict(CPyModule_faster_hexbytes___main__internal);
-            if (unlikely(CPyStatic_main___globals == NULL))
-                goto fail;
-            char result = CPyDef_main_____top_level__();
-            if (result == 2)
-                goto fail;
+static PyMethodDef mainmodule_methods[] = {
+    {NULL, NULL, 0, NULL}
+};
+
+static int CPyExec_faster_hexbytes___main__impl(PyObject *module)
+{
+    PyObject* modname = NULL;
+    modname = PyObject_GetAttrString((PyObject *)CPyModule_faster_hexbytes___main__internal, "__name__");
+    CPyStatic_main___globals = PyModule_GetDict(CPyModule_faster_hexbytes___main__internal);
+    if (unlikely(CPyStatic_main___globals == NULL))
+        goto fail;
+    char result = CPyDef_main_____top_level__();
+    if (result == 2)
+        goto fail;
+    Py_DECREF(modname);
+    return 0;
+    fail:
+    Py_CLEAR(CPyModule_faster_hexbytes___main__internal);
+    Py_CLEAR(modname);
+    return -1;
+}
+int CPyExec_faster_hexbytes___main(PyObject *module)
+{
+    return CPyImport_Exec(module, CPyExec_faster_hexbytes___main__impl, &CPyImportState_faster_hexbytes___main, &CPyModule_faster_hexbytes___main);
+}
+static struct PyModuleDef mainmodule = {
+    PyModuleDef_HEAD_INIT,
+    "faster_hexbytes.main",
+    NULL, /* docstring */
+    0,       /* size of per-interpreter state of the module */
+    mainmodule_methods,
+    NULL,
+};
+
+PyObject *CPyInitOnly_faster_hexbytes___main(void)
+{
+    if (CPyModule_faster_hexbytes___main__internal) {
+        Py_INCREF(CPyModule_faster_hexbytes___main__internal);
+        return CPyModule_faster_hexbytes___main__internal;
+    }
+    CPyModule_faster_hexbytes___main__internal = PyModule_Create(&mainmodule);
+    return CPyModule_faster_hexbytes___main__internal;
+}
+
+PyObject *CPyInit_faster_hexbytes___main(void)
+{
+    PyObject* modname = NULL;
+    PyObject *initializing_spec = NULL;
+    if (CPyModule_faster_hexbytes___main__internal) {
+        Py_INCREF(CPyModule_faster_hexbytes___main__internal);
+        return CPyModule_faster_hexbytes___main__internal;
+    }
+    CPyModule_faster_hexbytes___main__internal = PyModule_Create(&mainmodule);
+    if (unlikely(CPyModule_faster_hexbytes___main__internal == NULL))
+        goto fail;
+    modname = PyUnicode_FromString("faster_hexbytes.main");
+    if (modname == NULL) CPyError_OutOfMemory();
+    int rv = 0;
+    PyObject *mod_dict = PyImport_GetModuleDict();
+    PyObject *shared_lib = NULL;
+    rv = PyDict_GetItemStringRef(mod_dict, "faster_hexbytes__mypyc", &shared_lib);
+    if (rv < 0) goto fail;
+    PyObject *shared_lib_file = PyObject_GetAttrString(shared_lib, "__file__");
+    if (shared_lib_file == NULL) goto fail;
+    PyObject *ext_suffix = PyUnicode_FromString(".cpython-315-x86_64-linux-gnu.so");
+    if (ext_suffix == NULL) CPyError_OutOfMemory();
+    Py_ssize_t is_pkg = 0;
+    rv = CPyImport_SetDunderAttrs(CPyModule_faster_hexbytes___main__internal, modname, shared_lib_file, ext_suffix, is_pkg);
+    Py_DECREF(ext_suffix);
+    Py_DECREF(shared_lib_file);
+    if (rv < 0) goto fail;
+    initializing_spec = CPyImport_BeginInitializing(CPyModule_faster_hexbytes___main__internal);
+    if (initializing_spec == NULL)
+        goto fail;
+    if (PyObject_SetItem(PyImport_GetModuleDict(), modname, CPyModule_faster_hexbytes___main__internal) < 0)
+        goto fail;
+    Py_CLEAR(modname);
+    if (CPyExec_faster_hexbytes___main(CPyModule_faster_hexbytes___main__internal) != 0)
+        goto fail;
+    rv = CPyImport_EndInitializing(initializing_spec);
+    initializing_spec = NULL;
+    if (rv < 0)
+        goto fail;
+    return CPyModule_faster_hexbytes___main__internal;
+    fail:
+    {
+            PyObject *exc_type, *exc_val, *exc_tb;
+            PyErr_Fetch(&exc_type, &exc_val, &exc_tb);
+            if (modname == NULL) {
+                    modname = PyUnicode_FromString("faster_hexbytes.main");
+                    if (modname == NULL) CPyError_OutOfMemory();
+            }
+            PyObject_DelItem(PyImport_GetModuleDict(), modname);
+            PyErr_Clear();
             Py_DECREF(modname);
-            return 0;
-            fail:
+            if (initializing_spec != NULL) {
+                    CPyImport_EndInitializing(initializing_spec);
+                    PyErr_Clear();
+            }
             Py_CLEAR(CPyModule_faster_hexbytes___main__internal);
-            Py_CLEAR(modname);
-            return -1;
-        }
-        int CPyExec_faster_hexbytes___main(PyObject *module)
-        {
-            return CPyImport_Exec(module, CPyExec_faster_hexbytes___main__impl, &CPyImportState_faster_hexbytes___main, &CPyModule_faster_hexbytes___main);
-        }
-        static struct PyModuleDef mainmodule = {
-            PyModuleDef_HEAD_INIT,
-            "faster_hexbytes.main",
-            NULL, /* docstring */
-            0,       /* size of per-interpreter state of the module */
-            mainmodule_methods,
-            NULL,
-        };
-        
-        PyObject *CPyInitOnly_faster_hexbytes___main(void)
-        {
-            if (CPyModule_faster_hexbytes___main__internal) {
-                Py_INCREF(CPyModule_faster_hexbytes___main__internal);
-                return CPyModule_faster_hexbytes___main__internal;
-            }
-            CPyModule_faster_hexbytes___main__internal = PyModule_Create(&mainmodule);
-            return CPyModule_faster_hexbytes___main__internal;
-        }
-        
-        PyObject *CPyInit_faster_hexbytes___main(void)
-        {
-            PyObject* modname = NULL;
-            PyObject *initializing_spec = NULL;
-            if (CPyModule_faster_hexbytes___main__internal) {
-                Py_INCREF(CPyModule_faster_hexbytes___main__internal);
-                return CPyModule_faster_hexbytes___main__internal;
-            }
-            CPyModule_faster_hexbytes___main__internal = PyModule_Create(&mainmodule);
-            if (unlikely(CPyModule_faster_hexbytes___main__internal == NULL))
-                goto fail;
-            modname = PyUnicode_FromString("faster_hexbytes.main");
-            if (modname == NULL) CPyError_OutOfMemory();
-            int rv = 0;
-            PyObject *mod_dict = PyImport_GetModuleDict();
-            PyObject *shared_lib = NULL;
-            rv = PyDict_GetItemStringRef(mod_dict, "faster_hexbytes__mypyc", &shared_lib);
-            if (rv < 0) goto fail;
-            PyObject *shared_lib_file = PyObject_GetAttrString(shared_lib, "__file__");
-            if (shared_lib_file == NULL) goto fail;
-            PyObject *ext_suffix = PyUnicode_FromString(".cpython-315-x86_64-linux-gnu.so");
-            if (ext_suffix == NULL) CPyError_OutOfMemory();
-            Py_ssize_t is_pkg = 0;
-            rv = CPyImport_SetDunderAttrs(CPyModule_faster_hexbytes___main__internal, modname, shared_lib_file, ext_suffix, is_pkg);
-            Py_DECREF(ext_suffix);
-            Py_DECREF(shared_lib_file);
-            if (rv < 0) goto fail;
-            initializing_spec = CPyImport_BeginInitializing(CPyModule_faster_hexbytes___main__internal);
-            if (initializing_spec == NULL)
-                goto fail;
-            if (PyObject_SetItem(PyImport_GetModuleDict(), modname, CPyModule_faster_hexbytes___main__internal) < 0)
-                goto fail;
-            Py_CLEAR(modname);
-            if (CPyExec_faster_hexbytes___main(CPyModule_faster_hexbytes___main__internal) != 0)
-                goto fail;
-            rv = CPyImport_EndInitializing(initializing_spec);
-            initializing_spec = NULL;
-            if (rv < 0)
-                goto fail;
-            return CPyModule_faster_hexbytes___main__internal;
-            fail:
-            {
-                    PyObject *exc_type, *exc_val, *exc_tb;
-                    PyErr_Fetch(&exc_type, &exc_val, &exc_tb);
-                    if (modname == NULL) {
-                            modname = PyUnicode_FromString("faster_hexbytes.main");
-                            if (modname == NULL) CPyError_OutOfMemory();
-                        }
-                        PyObject_DelItem(PyImport_GetModuleDict(), modname);
-                        PyErr_Clear();
-                        Py_DECREF(modname);
-                        if (initializing_spec != NULL) {
-                                CPyImport_EndInitializing(initializing_spec);
-                                PyErr_Clear();
-                            }
-                            Py_CLEAR(CPyModule_faster_hexbytes___main__internal);
-                            PyErr_Restore(exc_type, exc_val, exc_tb);
-                    }
-                    return NULL;
-                }
-                
+            PyErr_Restore(exc_type, exc_val, exc_tb);
+    }
+    return NULL;
+}
+
 char CPyDef_main_____top_level__(void) {
     void *cpy_r_r0;
     PyObject *cpy_r_r1;
@@ -456,34 +456,32 @@ char CPyDef_main_____top_level__(void) {
     PyObject *cpy_r_r27;
     PyObject *cpy_r_r28;
     PyObject *cpy_r_r29;
-    PyObject *cpy_r_r30;
+    tuple_T6OOOOOO cpy_r_r30;
     PyObject *cpy_r_r31;
-    tuple_T6OOOOOO cpy_r_r32;
+    PyObject *cpy_r_r32;
     PyObject *cpy_r_r33;
     PyObject *cpy_r_r34;
-    PyObject *cpy_r_r35;
-    PyObject *cpy_r_r36;
-    int32_t cpy_r_r37;
-    char cpy_r_r38;
+    int32_t cpy_r_r35;
+    char cpy_r_r36;
+    PyObject *cpy_r_r37;
+    PyObject *cpy_r_r38;
     PyObject *cpy_r_r39;
     PyObject *cpy_r_r40;
-    PyObject *cpy_r_r41;
-    PyObject *cpy_r_r42;
+    CPyPtr cpy_r_r41;
+    CPyPtr cpy_r_r42;
     CPyPtr cpy_r_r43;
     CPyPtr cpy_r_r44;
-    CPyPtr cpy_r_r45;
-    CPyPtr cpy_r_r46;
-    PyObject *cpy_r_r47;
-    PyObject *cpy_r_r48;
-    int32_t cpy_r_r49;
-    char cpy_r_r50;
-    char cpy_r_r51;
+    PyObject *cpy_r_r45;
+    PyObject *cpy_r_r46;
+    int32_t cpy_r_r47;
+    char cpy_r_r48;
+    char cpy_r_r49;
     cpy_r_r0 = (void *)&CPyModule_builtins;
     cpy_r_r1 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'builtins' */
     cpy_r_r2 = CPyImport_GetModuleCacheForImport(cpy_r_r0, cpy_r_r1);
     if (unlikely(cpy_r_r2 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     cpy_r_r3 = (PyObject *)&_Py_NoneStruct;
     cpy_r_r4 = cpy_r_r2 != cpy_r_r3;
@@ -491,7 +489,7 @@ char CPyDef_main_____top_level__(void) {
     cpy_r_r5 = PyImport_Import(cpy_r_r1);
     if (unlikely(cpy_r_r5 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     CPyImport_ReplaceModuleCacheForImport(cpy_r_r0, cpy_r_r5);
     CPy_DECREF(cpy_r_r5);
@@ -502,7 +500,7 @@ CPyL4: ;
     cpy_r_r9 = CPyImport_ImportFromMany(cpy_r_r7, cpy_r_r6, cpy_r_r6, cpy_r_r8);
     if (unlikely(cpy_r_r9 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     cpy_r_r10 = (void *)&CPyModule_typing;
     CPyImport_ReplaceModuleCacheForImport(cpy_r_r10, cpy_r_r9);
@@ -513,7 +511,7 @@ CPyL4: ;
     cpy_r_r14 = CPyImport_ImportFromMany(cpy_r_r12, cpy_r_r11, cpy_r_r11, cpy_r_r13);
     if (unlikely(cpy_r_r14 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     cpy_r_r15 = (void *)&CPyModule_faster_hexbytes____hexbytes;
     CPyImport_ReplaceModuleCacheForImport(cpy_r_r15, cpy_r_r14);
@@ -524,7 +522,7 @@ CPyL4: ;
     cpy_r_r19 = CPyImport_ImportFromMany(cpy_r_r17, cpy_r_r16, cpy_r_r16, cpy_r_r18);
     if (unlikely(cpy_r_r19 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     cpy_r_r20 = (void *)&CPyModule_faster_hexbytes____utils;
     CPyImport_ReplaceModuleCacheForImport(cpy_r_r20, cpy_r_r19);
@@ -534,222 +532,213 @@ CPyL4: ;
     cpy_r_r23 = CPyDict_GetItem(cpy_r_r21, cpy_r_r22);
     if (unlikely(cpy_r_r23 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     cpy_r_r24 = (PyObject *)&PyBytes_Type;
     cpy_r_r25 = (PyObject *)&PyUnicode_Type;
     cpy_r_r26 = (PyObject *)&PyBool_Type;
     cpy_r_r27 = (PyObject *)&PyByteArray_Type;
     cpy_r_r28 = (PyObject *)&PyLong_Type;
-    cpy_r_r29 = CPyImport_GetModuleCache(&CPyModule_builtins);
-    cpy_r_r30 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'memoryview' */
-    cpy_r_r31 = CPyObject_GetAttr(cpy_r_r29, cpy_r_r30);
-    if (unlikely(cpy_r_r31 == NULL)) {
-        CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL15;
-    }
+    cpy_r_r29 = (PyObject *)&PyMemoryView_Type;
     CPy_INCREF(cpy_r_r24);
     CPy_INCREF(cpy_r_r25);
     CPy_INCREF(cpy_r_r26);
     CPy_INCREF(cpy_r_r27);
     CPy_INCREF(cpy_r_r28);
-    cpy_r_r32.f0 = cpy_r_r24;
-    cpy_r_r32.f1 = cpy_r_r25;
-    cpy_r_r32.f2 = cpy_r_r26;
-    cpy_r_r32.f3 = cpy_r_r27;
-    cpy_r_r32.f4 = cpy_r_r28;
-    cpy_r_r32.f5 = cpy_r_r31;
-    cpy_r_r33 = PyTuple_New(6);
-    if (unlikely(cpy_r_r33 == NULL))
+    CPy_INCREF(cpy_r_r29);
+    cpy_r_r30.f0 = cpy_r_r24;
+    cpy_r_r30.f1 = cpy_r_r25;
+    cpy_r_r30.f2 = cpy_r_r26;
+    cpy_r_r30.f3 = cpy_r_r27;
+    cpy_r_r30.f4 = cpy_r_r28;
+    cpy_r_r30.f5 = cpy_r_r29;
+    cpy_r_r31 = PyTuple_New(6);
+    if (unlikely(cpy_r_r31 == NULL))
         CPyError_OutOfMemory();
-    PyObject *__tmp1 = cpy_r_r32.f0;
-    PyTuple_SET_ITEM(cpy_r_r33, 0, __tmp1);
-    PyObject *__tmp2 = cpy_r_r32.f1;
-    PyTuple_SET_ITEM(cpy_r_r33, 1, __tmp2);
-    PyObject *__tmp3 = cpy_r_r32.f2;
-    PyTuple_SET_ITEM(cpy_r_r33, 2, __tmp3);
-    PyObject *__tmp4 = cpy_r_r32.f3;
-    PyTuple_SET_ITEM(cpy_r_r33, 3, __tmp4);
-    PyObject *__tmp5 = cpy_r_r32.f4;
-    PyTuple_SET_ITEM(cpy_r_r33, 4, __tmp5);
-    PyObject *__tmp6 = cpy_r_r32.f5;
-    PyTuple_SET_ITEM(cpy_r_r33, 5, __tmp6);
-    cpy_r_r34 = PyObject_GetItem(cpy_r_r23, cpy_r_r33);
+    PyObject *__tmp1 = cpy_r_r30.f0;
+    PyTuple_SET_ITEM(cpy_r_r31, 0, __tmp1);
+    PyObject *__tmp2 = cpy_r_r30.f1;
+    PyTuple_SET_ITEM(cpy_r_r31, 1, __tmp2);
+    PyObject *__tmp3 = cpy_r_r30.f2;
+    PyTuple_SET_ITEM(cpy_r_r31, 2, __tmp3);
+    PyObject *__tmp4 = cpy_r_r30.f3;
+    PyTuple_SET_ITEM(cpy_r_r31, 3, __tmp4);
+    PyObject *__tmp5 = cpy_r_r30.f4;
+    PyTuple_SET_ITEM(cpy_r_r31, 4, __tmp5);
+    PyObject *__tmp6 = cpy_r_r30.f5;
+    PyTuple_SET_ITEM(cpy_r_r31, 5, __tmp6);
+    cpy_r_r32 = PyObject_GetItem(cpy_r_r23, cpy_r_r31);
     CPy_DECREF(cpy_r_r23);
-    CPy_DECREF(cpy_r_r33);
-    if (unlikely(cpy_r_r34 == NULL)) {
+    CPy_DECREF(cpy_r_r31);
+    if (unlikely(cpy_r_r32 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
-    cpy_r_r35 = CPyStatic_main___globals;
-    cpy_r_r36 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'BytesLike' */
-    cpy_r_r37 = CPyDict_SetItem(cpy_r_r35, cpy_r_r36, cpy_r_r34);
-    CPy_DECREF(cpy_r_r34);
-    cpy_r_r38 = cpy_r_r37 >= 0;
-    if (unlikely(!cpy_r_r38)) {
+    cpy_r_r33 = CPyStatic_main___globals;
+    cpy_r_r34 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'BytesLike' */
+    cpy_r_r35 = CPyDict_SetItem(cpy_r_r33, cpy_r_r34, cpy_r_r32);
+    CPy_DECREF(cpy_r_r32);
+    cpy_r_r36 = cpy_r_r35 >= 0;
+    if (unlikely(!cpy_r_r36)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
-    cpy_r_r39 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'BytesLike' */
-    cpy_r_r40 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'HexBytes' */
-    cpy_r_r41 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'to_bytes' */
-    cpy_r_r42 = PyList_New(3);
-    if (unlikely(cpy_r_r42 == NULL)) {
+    cpy_r_r37 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'BytesLike' */
+    cpy_r_r38 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'HexBytes' */
+    cpy_r_r39 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* 'to_bytes' */
+    cpy_r_r40 = PyList_New(3);
+    if (unlikely(cpy_r_r40 == NULL)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
-    cpy_r_r43 = (CPyPtr)((CPyPtr)cpy_r_r42 + offsetof(PyListObject, ob_item));
-    cpy_r_r44 = *(CPyPtr *)cpy_r_r43;
+    cpy_r_r41 = (CPyPtr)((CPyPtr)cpy_r_r40 + offsetof(PyListObject, ob_item));
+    cpy_r_r42 = *(CPyPtr *)cpy_r_r41;
+    CPy_INCREF(cpy_r_r37);
+    *(PyObject * *)cpy_r_r42 = cpy_r_r37;
+    CPy_INCREF(cpy_r_r38);
+    cpy_r_r43 = (CPyPtr)((uint64_t)cpy_r_r42 + (uint64_t)8);
+    *(PyObject * *)cpy_r_r43 = cpy_r_r38;
     CPy_INCREF(cpy_r_r39);
+    cpy_r_r44 = (CPyPtr)((uint64_t)cpy_r_r42 + (uint64_t)16);
     *(PyObject * *)cpy_r_r44 = cpy_r_r39;
-    CPy_INCREF(cpy_r_r40);
-    cpy_r_r45 = cpy_r_r44 + 8;
-    *(PyObject * *)cpy_r_r45 = cpy_r_r40;
-    CPy_INCREF(cpy_r_r41);
-    cpy_r_r46 = cpy_r_r44 + 16;
-    *(PyObject * *)cpy_r_r46 = cpy_r_r41;
-    cpy_r_r47 = CPyStatic_main___globals;
-    cpy_r_r48 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* '__all__' */
-    cpy_r_r49 = CPyDict_SetItem(cpy_r_r47, cpy_r_r48, cpy_r_r42);
-    CPy_DECREF_NO_IMM(cpy_r_r42);
-    cpy_r_r50 = cpy_r_r49 >= 0;
-    if (unlikely(!cpy_r_r50)) {
+    cpy_r_r45 = CPyStatic_main___globals;
+    cpy_r_r46 = CPyStatics[DIFFCHECK_PLACEHOLDER]; /* '__all__' */
+    cpy_r_r47 = CPyDict_SetItem(cpy_r_r45, cpy_r_r46, cpy_r_r40);
+    CPy_DECREF_NO_IMM(cpy_r_r40);
+    cpy_r_r48 = cpy_r_r47 >= 0;
+    if (unlikely(!cpy_r_r48)) {
         CPy_AddTraceback("faster_hexbytes/main.py", "<module>", DIFFCHECK_PLACEHOLDER, CPyStatic_main___globals);
-        goto CPyL14;
+        goto CPyL13;
     }
     return 1;
-CPyL14: ;
-    cpy_r_r51 = 2;
-    return cpy_r_r51;
-CPyL15: ;
-    CPy_DecRef(cpy_r_r23);
-    goto CPyL14;
+CPyL13: ;
+    cpy_r_r49 = 2;
+    return cpy_r_r49;
 }
-                
-                int CPyGlobalsInit(void)
-                {
-                    static int is_initialized = 0;
-                    if (is_initialized) return 0;
-                    
-                    CPy_Init();
-                    CPyModule_faster_hexbytes = (CPyModuleCache)Py_None;
-                    CPyModule_builtins = (CPyModuleCache)Py_None;
-                    CPyModule_importlib___metadata = (CPyModuleCache)Py_None;
-                    CPyModule_faster_hexbytes___main = (CPyModuleCache)Py_None;
-                    CPyModule_faster_hexbytes___main = (CPyModuleCache)Py_None;
-                    CPyModule_builtins = (CPyModuleCache)Py_None;
-                    CPyModule_typing = (CPyModuleCache)Py_None;
-                    CPyModule_faster_hexbytes____hexbytes = (CPyModuleCache)Py_None;
-                    CPyModule_faster_hexbytes____utils = (CPyModuleCache)Py_None;
-                    if (CPyStatics_Initialize(CPyStatics, CPyLit_Str, CPyLit_Bytes, CPyLit_Int, CPyLit_Float, CPyLit_Complex, CPyLit_Tuple, CPyLit_FrozenSet) < 0) {
-                        return -1;
-                    }
-                    is_initialized = 1;
-                    return 0;
-                }
-                
-                CPyModuleLockAPI *CPyModuleLockAPI_faster_hexbytes = NULL;
-                PyObject *CPyStatics[DIFFCHECK_PLACEHOLDER];
-                const char * const CPyLit_Str[] = {
+
+int CPyGlobalsInit(void)
+{
+    static int is_initialized = 0;
+    if (is_initialized) return 0;
+    
+    CPy_Init();
+    CPyModule_faster_hexbytes = (CPyModuleCache)Py_None;
+    CPyModule_builtins = (CPyModuleCache)Py_None;
+    CPyModule_importlib___metadata = (CPyModuleCache)Py_None;
+    CPyModule_faster_hexbytes___main = (CPyModuleCache)Py_None;
+    CPyModule_faster_hexbytes___main = (CPyModuleCache)Py_None;
+    CPyModule_builtins = (CPyModuleCache)Py_None;
+    CPyModule_typing = (CPyModuleCache)Py_None;
+    CPyModule_faster_hexbytes____hexbytes = (CPyModuleCache)Py_None;
+    CPyModule_faster_hexbytes____utils = (CPyModuleCache)Py_None;
+    if (CPyStatics_Initialize(CPyStatics, CPyLit_Str, CPyLit_Bytes, CPyLit_Int, CPyLit_Float, CPyLit_Complex, CPyLit_Tuple, CPyLit_FrozenSet) < 0) {
+        return -1;
+    }
+    is_initialized = 1;
+    return 0;
+}
+
+CPyModuleLockAPI *CPyModuleLockAPI_faster_hexbytes = NULL;
+PyObject *CPyStatics[DIFFCHECK_PLACEHOLDER];
+const char * const CPyLit_Str[] = {
     "\005\bbuiltins\aversion\t__version\022importlib.metadata\024faster_hexbytes.main",
     "\003\026faster_hexbytes__mypyc\b__file__ .cpython-315-x86_64-linux-gnu.so",
     "\006\bHexBytes\a__all__\bhexbytes\v__version__\005Union\006typing",
-    "\004\031faster_hexbytes._hexbytes\bto_bytes\026faster_hexbytes._utils\nmemoryview",
-    "\001\tBytesLike",
+    "\004\031faster_hexbytes._hexbytes\bto_bytes\026faster_hexbytes._utils\tBytesLike",
     "",
 };
-                const char * const CPyLit_Bytes[] = {
+const char * const CPyLit_Bytes[] = {
     "",
 };
-                const char * const CPyLit_Int[] = {
+const char * const CPyLit_Int[] = {
     "",
 };
-                const double CPyLit_Float[] = {0};
-                const double CPyLit_Complex[] = {0};
-                const int CPyLit_Tuple[] = {5, 1, 4, 1, 5, 1, 11, 1, 15, 1, 18};
-                const int CPyLit_FrozenSet[] = {0};
-                CPyModule *CPyModule_faster_hexbytes__internal = NULL;
-                CPyImportState CPyImportState_faster_hexbytes = {0};
-                CPyModuleCache CPyModule_faster_hexbytes;
-                PyObject *CPyStatic_faster_hexbytes___globals;
-                CPyModuleCache CPyModule_builtins;
-                CPyModuleCache CPyModule_importlib___metadata;
-                CPyModule *CPyModule_faster_hexbytes___main__internal = NULL;
-                CPyImportState CPyImportState_faster_hexbytes___main = {0};
-                CPyModuleCache CPyModule_faster_hexbytes___main;
-                int CPyExec_faster_hexbytes(PyObject *module);
-                PyObject *CPyInit_faster_hexbytes(void);
-                PyObject *CPyInitOnly_faster_hexbytes(void);
-                PyObject *CPyStatic_main___globals;
-                CPyModuleCache CPyModule_typing;
-                CPyModuleCache CPyModule_faster_hexbytes____hexbytes;
-                CPyModuleCache CPyModule_faster_hexbytes____utils;
-                int CPyExec_faster_hexbytes___main(PyObject *module);
-                PyObject *CPyInit_faster_hexbytes___main(void);
-                PyObject *CPyInitOnly_faster_hexbytes___main(void);
-                char CPyDef_faster_hexbytes_____top_level__(void);
-                char CPyDef_main_____top_level__(void);
-                
-                static int exec_faster_hexbytes__mypyc(PyObject *module)
-                {
-                    int res;
-                    PyObject *capsule;
-                    PyObject *tmp;
-                    
-                    if (CPyModuleLockAPI_faster_hexbytes == NULL) {
-                        CPyModuleLockAPI_faster_hexbytes = CPyModuleLockAPI_Alloc();
-                        if (CPyModuleLockAPI_faster_hexbytes == NULL) goto fail;
-                    }
-                    if (intern_strings() < 0) goto fail;
-                    if (CPyGlobalsInit() < 0) goto fail;
-                    
-                    extern PyObject *CPyInit_faster_hexbytes(void);
-                    capsule = PyCapsule_New((void *)CPyInit_faster_hexbytes, "faster_hexbytes__mypyc.init_faster_hexbytes", NULL);
-                    if (!capsule) {
-                        goto fail;
-                    }
-                    res = PyObject_SetAttrString(module, "init_faster_hexbytes", capsule);
-                    Py_DECREF(capsule);
-                    if (res < 0) {
-                        goto fail;
-                    }
-                    
-                    extern PyObject *CPyInit_faster_hexbytes___main(void);
-                    capsule = PyCapsule_New((void *)CPyInit_faster_hexbytes___main, "faster_hexbytes__mypyc.init_faster_hexbytes___main", NULL);
-                    if (!capsule) {
-                        goto fail;
-                    }
-                    res = PyObject_SetAttrString(module, "init_faster_hexbytes___main", capsule);
-                    Py_DECREF(capsule);
-                    if (res < 0) {
-                        goto fail;
-                    }
-                    
-                    return 0;
-                    fail:
-                    return -1;
-                }
-                static PyModuleDef module_def_faster_hexbytes__mypyc = {
-                    PyModuleDef_HEAD_INIT,
-                    .m_name = "faster_hexbytes__mypyc",
-                    .m_doc = NULL,
-                    .m_size = -1,
-                    .m_methods = NULL,
-                };
-                PyMODINIT_FUNC PyInit_faster_hexbytes__mypyc(void) {
-                    static PyObject *module = NULL;
-                    if (module) {
-                        Py_INCREF(module);
-                        return module;
-                    }
-                    module = PyModule_Create(&module_def_faster_hexbytes__mypyc);
-                    if (!module) {
-                        return NULL;
-                    }
-                    if (exec_faster_hexbytes__mypyc(module) < 0) {
-                        Py_DECREF(module);
-                        module = NULL;
-                        return NULL;
-                    }
-                    return module;
-                }
+const double CPyLit_Float[] = {0};
+const double CPyLit_Complex[] = {0};
+const int CPyLit_Tuple[] = {5, 1, 4, 1, 5, 1, 11, 1, 15, 1, 18};
+const int CPyLit_FrozenSet[] = {0};
+CPyModule *CPyModule_faster_hexbytes__internal = NULL;
+CPyImportState CPyImportState_faster_hexbytes = {0};
+CPyModuleCache CPyModule_faster_hexbytes;
+PyObject *CPyStatic_faster_hexbytes___globals;
+CPyModuleCache CPyModule_builtins;
+CPyModuleCache CPyModule_importlib___metadata;
+CPyModule *CPyModule_faster_hexbytes___main__internal = NULL;
+CPyImportState CPyImportState_faster_hexbytes___main = {0};
+CPyModuleCache CPyModule_faster_hexbytes___main;
+int CPyExec_faster_hexbytes(PyObject *module);
+PyObject *CPyInit_faster_hexbytes(void);
+PyObject *CPyInitOnly_faster_hexbytes(void);
+PyObject *CPyStatic_main___globals;
+CPyModuleCache CPyModule_typing;
+CPyModuleCache CPyModule_faster_hexbytes____hexbytes;
+CPyModuleCache CPyModule_faster_hexbytes____utils;
+int CPyExec_faster_hexbytes___main(PyObject *module);
+PyObject *CPyInit_faster_hexbytes___main(void);
+PyObject *CPyInitOnly_faster_hexbytes___main(void);
+char CPyDef_faster_hexbytes_____top_level__(void);
+char CPyDef_main_____top_level__(void);
+
+static int exec_faster_hexbytes__mypyc(PyObject *module)
+{
+    int res;
+    PyObject *capsule;
+    PyObject *tmp;
+    
+    if (CPyModuleLockAPI_faster_hexbytes == NULL) {
+        CPyModuleLockAPI_faster_hexbytes = CPyModuleLockAPI_Alloc();
+        if (CPyModuleLockAPI_faster_hexbytes == NULL) goto fail;
+    }
+    if (intern_strings() < 0) goto fail;
+    if (CPyGlobalsInit() < 0) goto fail;
+    
+    extern PyObject *CPyInit_faster_hexbytes(void);
+    capsule = PyCapsule_New((void *)CPyInit_faster_hexbytes, "faster_hexbytes__mypyc.init_faster_hexbytes", NULL);
+    if (!capsule) {
+        goto fail;
+    }
+    res = PyObject_SetAttrString(module, "init_faster_hexbytes", capsule);
+    Py_DECREF(capsule);
+    if (res < 0) {
+        goto fail;
+    }
+    
+    extern PyObject *CPyInit_faster_hexbytes___main(void);
+    capsule = PyCapsule_New((void *)CPyInit_faster_hexbytes___main, "faster_hexbytes__mypyc.init_faster_hexbytes___main", NULL);
+    if (!capsule) {
+        goto fail;
+    }
+    res = PyObject_SetAttrString(module, "init_faster_hexbytes___main", capsule);
+    Py_DECREF(capsule);
+    if (res < 0) {
+        goto fail;
+    }
+    
+    return 0;
+    fail:
+    return -1;
+}
+static PyModuleDef module_def_faster_hexbytes__mypyc = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "faster_hexbytes__mypyc",
+    .m_doc = NULL,
+    .m_size = -1,
+    .m_methods = NULL,
+};
+PyMODINIT_FUNC PyInit_faster_hexbytes__mypyc(void) {
+    static PyObject *module = NULL;
+    if (module) {
+        Py_INCREF(module);
+        return module;
+    }
+    module = PyModule_Create(&module_def_faster_hexbytes__mypyc);
+    if (!module) {
+        return NULL;
+    }
+    if (exec_faster_hexbytes__mypyc(module) < 0) {
+        Py_DECREF(module);
+        module = NULL;
+        return NULL;
+    }
+    return module;
+}
