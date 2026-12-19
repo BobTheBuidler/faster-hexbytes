@@ -1,15 +1,18 @@
 """
-Differential tests for the C implementation of ``HexBytes``.
+Differential tests for the C implementations of ``HexBytes`` and ``to_bytes``.
 
 ``ReferenceHexBytes`` is the class body ``faster_hexbytes.main`` had while it was
-still written in Python. Every scenario below runs against both classes, and the
-outcomes (values, result types, instance attributes, exception types and
-messages) must be identical.
+still written in Python, and ``reference_to_bytes`` / ``reference_hexstr_to_bytes``
+are the functions ``faster_hexbytes._utils`` had. Every scenario below runs
+against both implementations, and the outcomes (values, result types, instance
+attributes, exception types and messages, the functions named in tracebacks) must
+be identical.
 """
 import pytest
 from array import (
     array,
 )
+import binascii
 import copy
 import enum
 import gc
@@ -22,6 +25,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Optional,
 )
 
 import hexbytes.main as upstream
@@ -30,11 +34,66 @@ from faster_hexbytes import (
     HexBytes,
 )
 import faster_hexbytes._hexbytes as c_impl
+import faster_hexbytes._utils as c_utils
 from faster_hexbytes._utils import (
+    hexstr_to_bytes,
     to_bytes,
 )
 
 _bytes_new = bytes.__new__
+
+
+def reference_to_bytes(val: Any) -> bytes:
+    """
+    The pure-Python function the C ``to_bytes`` replaced.
+    """
+    if isinstance(val, bytes):
+        return val
+    elif isinstance(val, str):
+        return reference_hexstr_to_bytes(val)
+    elif isinstance(val, bytearray):
+        return bytes(val)
+    elif isinstance(val, bool):
+        return b"\x01" if val else b"\x00"
+    elif isinstance(val, int):
+        # Note that this int check must come after the bool check, because
+        #   isinstance(True, int) is True
+        if val < 0:
+            raise ValueError(f"Cannot convert negative integer {val} to bytes")
+        else:
+            return val.to_bytes(max(1, (val.bit_length() + 7) // 8), "big")
+    elif isinstance(val, memoryview):
+        return bytes(val)
+    else:
+        raise TypeError(f"Cannot convert {val!r} of type {type(val)} to bytes")
+
+
+def reference_hexstr_to_bytes(hexstr: str) -> bytes:
+    """
+    The pure-Python function the C ``hexstr_to_bytes`` replaced.
+    """
+    if hexstr.startswith("0x") or hexstr.startswith("0X"):
+        non_prefixed_hex = hexstr[2:]
+    else:
+        non_prefixed_hex = hexstr
+
+    if not non_prefixed_hex:
+        return b""
+
+    # if the hex string is odd-length, then left-pad it to an even length
+    if len(non_prefixed_hex) & 1:
+        padded_hex = "0" + non_prefixed_hex
+    else:
+        padded_hex = non_prefixed_hex
+
+    try:
+        ascii_hex = padded_hex.encode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"hex string {padded_hex} may only contain [0-9a-fA-F] characters"
+        )
+    else:
+        return binascii.unhexlify(ascii_hex)
 
 
 class ReferenceHexBytes(upstream.HexBytes):
@@ -47,7 +106,7 @@ class ReferenceHexBytes(upstream.HexBytes):
             return val
         elif isinstance(val, bytes):
             return _bytes_new(cls, val)
-        bytesval = to_bytes(val)
+        bytesval = reference_to_bytes(val)
         return _bytes_new(cls, bytesval)
 
     def __getitem__(self, key: Any) -> Any:
@@ -206,6 +265,7 @@ def fast_paths_as_expected() -> Iterator[None]:
     still pass every comparison in this module.
     """
     assert c_impl._fast_paths_enabled() is FAST_PATHS_EXPECTED
+    assert c_utils._fast_paths_enabled() is FAST_PATHS_EXPECTED
     yield
     assert c_impl._fast_paths_enabled() is FAST_PATHS_EXPECTED
 
@@ -244,6 +304,20 @@ def compare(scenario: Callable[[Family], Any]) -> Any:
     result = scenario(C)
     assert describe(result, C) == describe(scenario(R), R)
     return result
+
+
+def conversion(val: Any) -> Any:
+    """
+    Require ``to_bytes(val)`` to match its reference, and return the outcome.
+
+    For text, ``hexstr_to_bytes`` has to give that same outcome too.
+    """
+    got = outcome(C, to_bytes, val)
+    assert got == outcome(R, reference_to_bytes, val), repr(val)
+    if isinstance(val, str):
+        assert outcome(C, hexstr_to_bytes, val) == got, repr(val)
+        assert outcome(R, reference_hexstr_to_bytes, val) == got, repr(val)
+    return got
 
 
 def make(cls: Any, raw: bytes) -> Any:
@@ -341,6 +415,24 @@ def constructor_inputs() -> List[Any]:
     ]
 
 
+def test_to_bytes_matches_reference() -> None:
+    for val in constructor_inputs():
+        got = conversion(val)
+        if got[0] == "returned":
+            # the one thing the constructor comparison below cannot see: what
+            # comes back is a plain bytes object unless bytes went in
+            kind = "bytes" if not isinstance(val, bytes) else type(val).__name__
+            assert got[1][0] == kind, repr(val)
+
+
+def test_to_bytes_returns_bytes_objects_as_they_are() -> None:
+    for val in (b"", b"abc", BytesSubclass(b"xy"), BytesSubclassWithDunder(b"xy")):
+        assert to_bytes(val) is val
+    for shape in SHAPES:
+        obj = make(C[shape], b"\x01\x02")
+        assert to_bytes(obj) is obj
+
+
 @pytest.mark.parametrize("shape", SHAPES)
 def test_constructor_matches_reference(shape: str) -> None:
     for val in constructor_inputs():
@@ -383,8 +475,10 @@ def test_hex_strings_of_every_length() -> None:
                 text = prefix + digits
                 got = outcome(C, HexBytes, text)
                 assert got == outcome(R, ReferenceHexBytes, text), text
+                converted = conversion(text)
                 if len(digits) % 2 == 0:
                     assert got == ("returned", ("exact", raw, [])), text
+                    assert converted == ("returned", ("bytes", raw, [])), text
 
 
 def test_invalid_character_at_every_position() -> None:
@@ -400,6 +494,7 @@ def test_invalid_character_at_every_position() -> None:
                     got = outcome(C, HexBytes, text)
                     assert got == outcome(R, ReferenceHexBytes, text), repr(text)
                     assert got[0] == "raised", repr(text)
+                    assert conversion(text) == got, repr(text)
 
 
 def test_every_character_as_a_hex_digit() -> None:
@@ -407,6 +502,7 @@ def test_every_character_as_a_hex_digit() -> None:
         for text in (chr(code) + "a", "a" + chr(code), "0x" + "ab" * 20 + chr(code)):
             got = outcome(C, HexBytes, text)
             assert got == outcome(R, ReferenceHexBytes, text), repr(text)
+            conversion(text)
 
 
 def test_integers_of_every_bit_length() -> None:
@@ -416,11 +512,17 @@ def test_integers_of_every_bit_length() -> None:
         for val in (top - 1, top, top + 1, top | rng.getrandbits(bits), -top):
             got = outcome(C, HexBytes, val)
             assert got == outcome(R, ReferenceHexBytes, val), val
+            converted = conversion(val)
             if val >= 0:
                 size = (val.bit_length() + 7) // 8 or 1
                 assert got == ("returned", ("exact", val.to_bytes(size, "big"), []))
+                assert converted == (
+                    "returned",
+                    ("bytes", val.to_bytes(size, "big"), []),
+                )
             else:
                 assert got[:2] == ("raised", "ValueError")
+                assert converted == got
 
 
 def test_every_slice_of_a_short_value() -> None:
@@ -777,6 +879,111 @@ def test_bytes_dunder_patched_on_the_class(monkeypatch: pytest.MonkeyPatch) -> N
         return during, [obj.__reduce__()[1][1], copy.copy(obj), family["Plain"](obj)]
 
     compare(scenario)
+
+
+REFERENCE_FUNCTIONS = {
+    reference_to_bytes.__code__: "to_bytes",
+    reference_hexstr_to_bytes.__code__: "hexstr_to_bytes",
+    ReferenceHexBytes.__new__.__code__: "__new__",
+    ReferenceHexBytes.__getitem__.__code__: "__getitem__",
+    ReferenceHexBytes.__repr__.__code__: "__repr__",
+    ReferenceHexBytes.to_0x_hex.__code__: "to_0x_hex",
+    ReferenceHexBytes.__reduce__.__code__: "__reduce__",
+}
+C_SOURCES = ("faster_hexbytes/_utils.c", "faster_hexbytes/_hexbytes.c")
+
+
+def passed_through(fn: Callable[..., Any], *args: Any) -> Optional[List[str]]:
+    """
+    The functions under test in the traceback of the error ``fn(*args)`` raises.
+
+    Outermost first, and ``None`` when nothing is raised. A Python function is in
+    a traceback by itself; the C functions have to add their own entries.
+    """
+    try:
+        fn(*args)
+    except Exception as exc:
+        names = []
+        tb = exc.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            if code in REFERENCE_FUNCTIONS:
+                names.append(REFERENCE_FUNCTIONS[code])
+            elif code.co_filename in C_SOURCES:
+                names.append(code.co_name)
+            tb = tb.tb_next
+        return names
+    return None
+
+
+def test_tracebacks_name_the_functions_an_error_passed_through() -> None:
+    # pinned, so that two empty lists cannot pass for a match below
+    assert passed_through(to_bytes, -1) == ["to_bytes"]
+    assert passed_through(to_bytes, 1.5) == ["to_bytes"]
+    assert passed_through(to_bytes, "0xzz") == ["to_bytes", "hexstr_to_bytes"]
+    assert passed_through(to_bytes, "0x\u0661") == ["to_bytes", "hexstr_to_bytes"]
+    assert passed_through(hexstr_to_bytes, "zz") == ["hexstr_to_bytes"]
+    assert passed_through(hexstr_to_bytes, 5) == ["hexstr_to_bytes"]
+    assert passed_through(HexBytes, "0xzz") == [
+        "__new__",
+        "to_bytes",
+        "hexstr_to_bytes",
+    ]
+    assert passed_through(HexBytes, -1) == ["__new__", "to_bytes"]
+    assert passed_through(HexBytes.__new__, HexBytes, 1.5) == ["__new__", "to_bytes"]
+    assert passed_through(make(HexBytes, b"ab").__getitem__, 5) == ["__getitem__"]
+    # a call that is turned down before the function body starts names nothing
+    assert passed_through(to_bytes) == []
+    assert passed_through(HexBytes) == []
+    assert passed_through(to_bytes, b"ab") is None
+
+    for val in constructor_inputs():
+        want = passed_through(reference_to_bytes, val)
+        assert passed_through(to_bytes, val) == want, repr(val)
+        if isinstance(val, str):
+            assert passed_through(hexstr_to_bytes, val) == passed_through(
+                reference_hexstr_to_bytes, val
+            ), repr(val)
+        for shape in SHAPES:
+            want = passed_through(R[shape], val)
+            assert passed_through(C[shape], val) == want, (shape, val)
+            want = passed_through(ReferenceHexBytes.__new__, R[shape], val)
+            got = passed_through(HexBytes.__new__, C[shape], val)
+            assert got == want, (shape, val)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_tracebacks_of_the_methods_match_reference(shape: str) -> None:
+    def scenario(family: Family) -> Any:
+        results: List[Any] = []
+        for raw in (b"", b"a", bytes(range(40))):
+            obj = make(family[shape], raw)
+            results += [passed_through(obj.__getitem__, key) for key in KEYS]
+            results += [
+                passed_through(lambda obj=obj, key=key: obj[key]) for key in KEYS
+            ]
+
+        class Broken(family[shape]):  # type: ignore[misc]
+            def hex(self, *args: Any) -> str:
+                raise KeyError("from hex")
+
+            def __bytes__(self) -> bytes:
+                raise KeyError("from __bytes__")
+
+            def __init__(self, val: Any) -> None:
+                raise KeyError("from __init__")
+
+        broken = make(Broken, b"abc")
+        results.append(passed_through(repr, broken))
+        results.append(passed_through(broken.to_0x_hex))
+        results.append(passed_through(broken.__reduce__))
+        results.append(passed_through(broken.__getitem__, slice(1, 2)))
+        return results
+
+    results = compare(scenario)
+    assert ["__getitem__"] in results
+    if shape != "WithGetattribute":
+        assert results[-4:-1] == [["__repr__"], ["to_0x_hex"], ["__reduce__"]]
 
 
 def test_results_must_be_hexbytes() -> None:

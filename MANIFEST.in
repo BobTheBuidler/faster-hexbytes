@@ -6,8 +6,10 @@ recursive-include tests *
 
 global-include *.pyi
 
-# hand-written C extension (build/*.c is generated and stays out)
+# hand-written C extensions (build/*.c is generated and stays out)
+include faster_hexbytes/_convert.h
 include faster_hexbytes/_hexbytes.c
+include faster_hexbytes/_utils.c
 
 recursive-exclude * __pycache__
 recursive-exclude * *.py[co]

@@ -61,22 +61,25 @@ skip_mypyc = sys.version_info < (3, 9) or any(
     for cmd in ("sdist", "egg_info", "--name", "--version", "--help", "--help-commands")
 )
 
-# HexBytes itself is hand-written C (faster_hexbytes/_hexbytes.c). It does not go
-# through mypyc, and it is declared for every command, sdist included, so that its
-# source always ships.
+# HexBytes and the conversion functions are hand-written C (faster_hexbytes/_hexbytes.c
+# and faster_hexbytes/_utils.c, sharing faster_hexbytes/_convert.h). They do not go
+# through mypyc, and they are declared for every command, sdist included, so that
+# their sources always ship.
 ext_modules = [
     Extension(
-        "faster_hexbytes._hexbytes",
-        sources=["faster_hexbytes/_hexbytes.c"],
+        f"faster_hexbytes.{name}",
+        sources=[f"faster_hexbytes/{name}.c"],
+        depends=["faster_hexbytes/_convert.h"],
         extra_compile_args=[] if sys.platform == "win32" else ["-O3"],
     )
+    for name in ("_hexbytes", "_utils")
 ]
 
 if not skip_mypyc:
     ext_modules = (
         mypycify(
             # Every .py module of the package. Not the bare directory: mypyc would
-            # then try to compile the _hexbytes.pyi stub as well.
+            # then try to compile the .pyi stubs of the C modules as well.
             sorted(glob("faster_hexbytes/**/*.py", recursive=True)),
             group_name="faster_hexbytes",
             strict_dunder_typing=True,
@@ -129,8 +132,8 @@ setup(
     ),
     ext_modules=ext_modules,
     package_data={"faster_hexbytes": ["py.typed"]},
-    # the C source belongs in the sdist, not next to its compiled module in wheels
-    exclude_package_data={"faster_hexbytes": ["*.c"]},
+    # the C sources belong in the sdist, not next to their compiled modules in wheels
+    exclude_package_data={"faster_hexbytes": ["*.c", "*.h"]},
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",

@@ -1,11 +1,12 @@
 """
-Tests for what only the C implementation of ``HexBytes`` has.
+Tests for what only the C implementations of ``HexBytes`` and ``to_bytes`` have.
 
-Its fallback switches, its garbage-collector bookkeeping, its reference counting
-and its behaviour under threads. Whether its results are right is the business of
-``test_reference_equivalence.py``.
+Their fallback switches, the garbage-collector bookkeeping of the class, reference
+counting and behaviour under threads. Whether their results are right is the
+business of ``test_reference_equivalence.py``.
 """
 import pytest
+import binascii
 import copy
 import gc
 import operator
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+import traceback
 from typing import (
     Any,
     Callable,
@@ -32,6 +34,7 @@ from faster_hexbytes import (
     HexBytes,
 )
 import faster_hexbytes._hexbytes as c_impl
+import faster_hexbytes._utils as c_utils
 import faster_hexbytes.main
 
 FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
@@ -92,6 +95,210 @@ def test_the_c_class_is_the_public_class() -> None:
     assert HexBytes.__module__ == "faster_hexbytes.main"
     assert HexBytes.__name__ == HexBytes.__qualname__ == "HexBytes"
     assert c_impl._fast_paths_enabled()
+
+
+def test_the_c_functions_are_the_public_functions() -> None:
+    assert faster_hexbytes.main.to_bytes is c_utils.to_bytes
+    assert type(c_utils.to_bytes) is type(len)
+    assert type(c_utils.hexstr_to_bytes) is type(len)
+    assert c_utils.to_bytes.__module__ == "faster_hexbytes._utils"
+    assert c_utils._fast_paths_enabled()
+
+
+def message_of(function: Any, *args: Any, **kwargs: Any) -> str:
+    with pytest.raises(TypeError) as raised:
+        function(*args, **kwargs)
+    return str(raised.value)
+
+
+def test_to_bytes_call_forms() -> None:
+    """
+    Pin the accepted call forms, and the wording of the errors for the others.
+
+    The wording is what the mypyc-compiled functions raised.
+    """
+    for function, name in (
+        (c_utils.to_bytes, "val"),
+        (c_utils.hexstr_to_bytes, "hexstr"),
+    ):
+        called = f"{function.__name__}()"
+        assert function("0x0a") == b"\n"
+        assert function(**{name: "0x0a"}) == b"\n"
+        assert message_of(function) == (
+            f"{called} missing required argument '{name}' (pos 1)"
+        )
+        assert message_of(function, other="0x0a") == (
+            f"{called} missing required argument '{name}' (pos 1)"
+        )
+        assert message_of(function, "0x0a", "0x0b") == (
+            f"{called} takes at most 1 argument (2 given)"
+        )
+        assert message_of(function, "0x0a", **{name: "0x0b"}) == (
+            f"{called} takes at most 1 argument (2 given)"
+        )
+        assert message_of(function, **{name: "0x0a", "other": 1}) == (
+            f"{called} takes at most 1 keyword argument (2 given)"
+        )
+    for val, shown in (
+        (5, "int"),
+        (None, "None"),
+        (b"ab", "bytes"),
+        ((1, "a"), "tuple[int, str]"),
+        (Token(), f"{__name__}.Token"),
+    ):
+        assert message_of(c_utils.hexstr_to_bytes, val) == (
+            f"str object expected; got {shown}"
+        )
+
+
+def test_invalid_hex_raises_what_unhexlify_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The functions decode hex themselves and do not call ``binascii.unhexlify``.
+
+    A character that is not a hex digit still raises that function's error.
+    """
+    with pytest.raises(binascii.Error) as wanted:
+        binascii.unhexlify(b"zz")
+    for text in ("zz", "0xzz", "0x" + "ab" * 40 + "g0", StrSubclass("0xzz")):
+        for function in (c_utils.to_bytes, c_utils.hexstr_to_bytes, HexBytes):
+            with pytest.raises(binascii.Error) as raised:
+                function(text)
+            assert type(raised.value) is binascii.Error
+            assert raised.value.args == wanted.value.args
+
+    assert not hasattr(c_utils, "unhexlify")
+    monkeypatch.setattr(binascii, "unhexlify", lambda data: b"replaced")
+    for text in ("0x0a0b", StrSubclass("0x0a0b")):
+        assert c_utils.to_bytes(text) == b"\n\x0b"
+        assert c_utils.hexstr_to_bytes(text) == b"\n\x0b"
+        assert HexBytes(text) == b"\n\x0b"
+
+
+def test_traceback_entries_point_into_the_c_sources() -> None:
+    """
+    Which functions an error names is compared with the Python reference in
+    ``test_reference_equivalence.py``; this is about what an entry holds.
+    """
+    modules = {
+        "faster_hexbytes/_utils.c": "faster_hexbytes._utils",
+        "faster_hexbytes/_hexbytes.c": "faster_hexbytes._hexbytes",
+    }
+    repo = Path(__file__).parents[2]
+    calls: List[Any] = [
+        (c_utils.to_bytes, -1),
+        (c_utils.to_bytes, 1.5),
+        (c_utils.to_bytes, "0xzz"),
+        (c_utils.to_bytes, "0x\u0661"),
+        (c_utils.to_bytes, StrSubclass("0xzz")),
+        (c_utils.hexstr_to_bytes, 5),
+        (HexBytes, "0xzz"),
+        (HexBytes.__new__, Sub, -1),
+        (operator.getitem, HexBytes(b"ab"), 5),
+        (operator.getitem, Sub(b"ab"), "key"),
+        (repr, SubWithBrokenHex(b"ab")),
+        (operator.methodcaller("to_0x_hex"), SubWithBrokenHex(b"ab")),
+    ]
+    for number, (function, *args) in enumerate(calls):
+        with pytest.raises(Exception) as raised:
+            function(*args)
+        seen = 0
+        tb = raised.value.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            if code.co_filename in modules:
+                seen += 1
+                assert tb.tb_frame.f_globals["__name__"] == modules[code.co_filename]
+                assert tb.tb_lineno == code.co_firstlineno > 0
+                source = repo / code.co_filename
+                if source.is_file():
+                    # the line is the one in the C source that noticed the error
+                    line = source.read_text().splitlines()[tb.tb_lineno - 1]
+                    assert (
+                        f'("{code.co_name}");' in line or "_FAIL(function);" in line
+                    ), (number, tb.tb_lineno, line)
+            tb = tb.tb_next
+        assert seen, number
+        text = "".join(traceback.format_exception(raised.value))
+        assert f'File "{code_file(raised.value)}", line ' in text, number
+
+
+def code_file(exc: BaseException) -> str:
+    """
+    The file named by the innermost traceback entry of ``exc``.
+    """
+    tb = exc.__traceback__
+    assert tb is not None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_frame.f_code.co_filename
+
+
+FIRST_ERRORS_IN_THREADS = """
+import threading
+import traceback
+
+from faster_hexbytes import HexBytes
+from faster_hexbytes._utils import to_bytes
+
+THREADS = 8
+start = threading.Barrier(THREADS)
+seen = []
+
+
+def names(function, *args):
+    try:
+        function(*args)
+    except Exception as exc:
+        return [
+            entry.name
+            for entry in traceback.extract_tb(exc.__traceback__)
+            if entry.filename.startswith("faster_hexbytes/")
+        ]
+
+
+def work():
+    start.wait()
+    for _ in range(50):
+        seen.append(
+            [
+                names(to_bytes, -1),
+                names(to_bytes, "0xzz"),
+                names(HexBytes, 1.5),
+                names(HexBytes(b"ab").__getitem__, 5),
+            ]
+        )
+
+
+workers = [threading.Thread(target=work) for _ in range(THREADS)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+want = [
+    ["to_bytes"],
+    ["to_bytes", "hexstr_to_bytes"],
+    ["__new__", "to_bytes"],
+    ["__getitem__"],
+]
+assert seen == [want] * (THREADS * 50), [got for got in seen if got != want][:3]
+"""
+
+
+def test_first_errors_raised_in_several_threads_at_once() -> None:
+    """
+    Each place in the C code that reports an error keeps its traceback entry
+    after the first time. Here the first time happens in several threads at once,
+    in a fresh interpreter so that no place has reported anything yet.
+    """
+    completed = subprocess.run(
+        [sys.executable, "-c", FIRST_ERRORS_IN_THREADS],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout
 
 
 def run_reference_suite(prelude: str = "", **environment: str) -> None:
@@ -405,6 +612,9 @@ def test_repeated_calls_do_not_grow_the_heap() -> None:
     calls: List[Any] = [(lambda val: HexBytes(val=val), raw), (HexBytes,)]
     calls += [(HexBytes, raw, raw), (HexBytes.__new__, HexBytes)]
     calls += [(HexBytes.__new__, bytes, value) for value in values]
+    calls += [(c_utils.to_bytes, value) for value in values + [-(2**70), 1.5]]
+    calls += [(c_utils.hexstr_to_bytes, value) for value in values]
+    calls += [(c_utils.to_bytes,), (lambda val: c_utils.to_bytes(val=val), raw)]
     for cls in classes:
         calls += [(cls, value) for value in values]
         calls += [(HexBytes.__new__, cls, value) for value in values]
@@ -451,12 +661,9 @@ def test_arguments_are_not_leaked() -> None:
         2**70 + 1,
         2**300 + 1,
         2**600 + 1,
-        # A small negative number on purpose.  The error message for a negative
-        # number is built by the compiled to_bytes(), and mypyc's helper for
-        # turning an integer into text (CPyTagged_Str) leaks a reference to any
-        # integer beyond 2**30 on 32-bit builds and 2**62 on 64-bit builds.  That
-        # leak predates the C type and is not what this test is about.
         -(2**20),
+        -(2**70),
+        1.5,
         hb,
         Sub(b"\x01" * 40),
         hexbytes.HexBytes(b"\x01" * 40),
@@ -469,6 +676,9 @@ def test_arguments_are_not_leaked() -> None:
         (Sub.__new__, Sub),
         (SubWithDel,),
         (lambda val: HexBytes(val=val),),
+        (c_utils.to_bytes,),
+        (c_utils.hexstr_to_bytes,),
+        (lambda val: c_utils.to_bytes(val=val),),
     ]
     for argument in arguments:
         for number, (function, *leading) in enumerate(constructors):
@@ -538,6 +748,7 @@ def test_classes_are_not_leaked() -> None:
 def test_threads_can_share_the_class() -> None:
     raw = bytes(range(64))
     text = "0x" + raw.hex()
+    shared = bytearray(raw)  # every worker converts this one object
     threads, rounds = 4, 300
     failures: List[BaseException] = []
     start = threading.Barrier(threads + 1)
@@ -556,6 +767,13 @@ def test_threads_can_share_the_class() -> None:
                 assert HexBytes(number + 2**70) == (number + 2**70).to_bytes(
                     9, "big"
                 )
+                assert c_utils.to_bytes(text) == raw
+                assert c_utils.hexstr_to_bytes(text[2:]) == raw
+                assert c_utils.to_bytes(number + 2**70) == HexBytes(number + 2**70)
+                assert c_utils.to_bytes(shared) == raw
+                assert c_utils.to_bytes(memoryview(shared)) == raw
+                with pytest.raises(ValueError):
+                    c_utils.to_bytes(text + "zz")
                 assert type(Sub(hb)[::2]) is Sub
                 hb.owner = seed  # type: ignore[attr-defined]
                 assert hb.owner == seed  # type: ignore[attr-defined]
@@ -571,6 +789,8 @@ def test_threads_can_share_the_class() -> None:
                 # "the class is unmodified" verdict stale
                 HexBytes.scratch = None  # type: ignore[attr-defined]
                 del HexBytes.scratch  # type: ignore[attr-defined]
+                # a write (of the value already there) while the workers read it
+                shared[0] = raw[0]
         except BaseException as exc:
             failures.append(exc)
 
@@ -582,3 +802,4 @@ def test_threads_can_share_the_class() -> None:
         worker.join()
     assert not failures, failures
     assert c_impl._fast_paths_enabled()
+    assert c_utils._fast_paths_enabled()

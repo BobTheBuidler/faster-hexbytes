@@ -41,8 +41,9 @@
  *   - calling those four with the wrong number of arguments, or unbound on an
  *     object that is not a HexBytes, still raises TypeError, but in CPython's
  *     wording for C methods instead of mypyc's.
- *   - tracebacks no longer show ``main.py`` frames for ``__new__`` and
- *     ``__getitem__``, and the class has its real docstring.
+ *   - the traceback entries of the methods (``__new__``, ``__getitem__``, ...)
+ *     give this file and its line numbers instead of ``main.py`` and its line
+ *     numbers (see HB_RETURN_FAIL below), and the class has its real docstring.
  *   - on GIL builds the class dict has ``__setattr__`` and ``__dict__`` entries
  *     of its own (see "keeping instances out of the cyclic garbage collector").
  */
@@ -50,18 +51,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
-#include <stdint.h>
-#include <string.h>
-
-/* SSE2 is part of the x86-64 baseline, so no runtime dispatch is needed.
-   Every other target (and -DHB_NO_SIMD) uses the portable loops. */
-#if !defined(HB_NO_SIMD) \
-    && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-#  include <emmintrin.h>
-#  define HB_SSE2 1
-#else
-#  define HB_SSE2 0
-#endif
+#include "_convert.h"   /* the conversion loops shared with _utils.c */
 
 /*
  * HB_HEX_DIRECT_MAX: longest value (in bytes) whose hex string this module
@@ -73,20 +63,6 @@
  */
 #if !defined(HB_HEX_DIRECT_MAX) && !HB_SSE2 && PY_VERSION_HEX >= 0x030F0000
 #  define HB_HEX_DIRECT_MAX 32
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#  define HB_LIKELY(x) __builtin_expect(!!(x), 1)
-#  define HB_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#  define HB_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#  define HB_LIKELY(x) (x)
-#  define HB_UNLIKELY(x) (x)
-#  define HB_NOINLINE __declspec(noinline)
-#else
-#  define HB_LIKELY(x) (x)
-#  define HB_UNLIKELY(x) (x)
-#  define HB_NOINLINE
 #endif
 
 /*
@@ -107,6 +83,7 @@
  * module state (one interpreter, set once at import)
  * ---------------------------------------------------------------------- */
 
+static PyObject *hb_globals = NULL;          /* this module's dict */
 static PyTypeObject *HexBytes_Type = NULL;   /* the exact class */
 static PyObject *hb_bytes_new = NULL;        /* bytes.__new__ */
 static PyObject *hb_to_bytes = NULL;         /* faster_hexbytes._utils.to_bytes */
@@ -117,8 +94,6 @@ static PyObject *hb_bytes_dunder = NULL;     /* bytes.__bytes__ descriptor, or N
 static PyObject *hb_str_hex = NULL;
 static PyObject *hb_str_new = NULL;
 static PyObject *hb_str_bytes = NULL;
-static PyObject *hb_str_module = NULL;
-static PyObject *hb_str_qualname = NULL;
 static PyObject *hb_kw_cls = NULL;
 static PyObject *hb_kw_val = NULL;
 static PyObject *hb_kwtuple = NULL;
@@ -129,6 +104,18 @@ static int hb_fast_enabled = 0;              /* layout recognised and fast paths
 #if HB_UNTRACK
 static PyObject *hb_base_dict_descr = NULL;  /* hexbytes.HexBytes.__dict__['__dict__'] */
 #endif
+
+/*
+ * HB_RETURN_FAIL("__new__") leaves a method with NULL, after adding the entry
+ * "in __new__" for this line to the traceback of the error that is set: an
+ * error raised in or passing through a method names the method, as it did when
+ * the methods were compiled from Python.
+ */
+#define HB_RETURN_FAIL(function)                                                \
+    do {                                                                        \
+        HB_TRACEBACK(hb_globals, "faster_hexbytes/_hexbytes.c", function);      \
+        return NULL;                                                            \
+    } while (0)
 
 /* ------------------------------------------------------------------------
  * small helpers
@@ -156,81 +143,6 @@ hb_get_hash(PyObject *op)
 #endif
     _Py_COMP_DIAG_POP
     return h;
-}
-
-/* Port of mypyc's CPy_TypeError so messages stay byte-identical. */
-static PyObject *
-hb_get_type_name(PyObject *type)
-{
-    PyObject *module = NULL, *name = NULL, *full = NULL;
-
-    module = PyObject_GetAttr(type, hb_str_module);
-    if (!module || !PyUnicode_Check(module)) {
-        goto out;
-    }
-    name = PyObject_GetAttr(type, hb_str_qualname);
-    if (!name || !PyUnicode_Check(name)) {
-        goto out;
-    }
-    if (PyUnicode_CompareWithASCIIString(module, "builtins") == 0) {
-        Py_INCREF(name);
-        full = name;
-    }
-    else {
-        full = PyUnicode_FromFormat("%U.%U", module, name);
-    }
-out:
-    Py_XDECREF(module);
-    Py_XDECREF(name);
-    return full;
-}
-
-static PyObject *
-hb_format_type_name(PyObject *value)
-{
-    if (value == Py_None) {
-        return PyUnicode_FromString("None");
-    }
-    if (!PyTuple_CheckExact(value)) {
-        return hb_get_type_name((PyObject *)Py_TYPE(value));
-    }
-    if (PyTuple_GET_SIZE(value) > 10) {
-        return PyUnicode_FromFormat("tuple[<%d items>]", (int)PyTuple_GET_SIZE(value));
-    }
-    PyObject *output = PyUnicode_FromString("tuple[");
-    if (!output) {
-        return NULL;
-    }
-    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); i++) {
-        PyObject *s = hb_format_type_name(PyTuple_GET_ITEM(value, i));
-        if (!s) {
-            Py_DECREF(output);
-            return NULL;
-        }
-        PyObject *next = PyUnicode_FromFormat(
-            "%U%U%s", output, s, i + 1 == PyTuple_GET_SIZE(value) ? "]" : ", ");
-        Py_DECREF(output);
-        Py_DECREF(s);
-        if (!next) {
-            return NULL;
-        }
-        output = next;
-    }
-    return output;
-}
-
-static HB_NOINLINE void
-hb_type_error(const char *expected, PyObject *value)
-{
-    PyObject *out = hb_format_type_name(value);
-    if (out) {
-        PyErr_Format(PyExc_TypeError, "%s object expected; got %U", expected, out);
-        Py_DECREF(out);
-    }
-    else {
-        PyErr_Format(PyExc_TypeError,
-                     "%s object expected; and errored formatting real type!", expected);
-    }
 }
 
 /* ------------------------------------------------------------------------
@@ -501,80 +413,10 @@ hb_tp_alloc(PyTypeObject *type, Py_ssize_t nitems)
 }
 
 /* ------------------------------------------------------------------------
- * hex kernels
+ * bytes -> hex text (the other direction is in _convert.h)
  * ---------------------------------------------------------------------- */
 
-#define XX 0xFF
-static const unsigned char hb_hexval[256] = {
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  XX, XX, XX, XX, XX, XX,
-    XX, 10, 11, 12, 13, 14, 15, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, 10, 11, 12, 13, 14, 15, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-    XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX, XX,
-};
-#undef XX
-
 static const char hb_hexdigits[] = "0123456789abcdef";
-
-/*
- * Decode 2*nbytes hex characters into nbytes bytes.  Returns 1 on success and
- * 0 when any character is not in [0-9a-fA-F] (output is then garbage).
- */
-static inline int
-hb_hex_decode(unsigned char *out, const unsigned char *in, Py_ssize_t nbytes)
-{
-    unsigned int bad = 0;
-#if HB_SSE2
-    if (nbytes >= 8) {
-        const __m128i c_zero = _mm_set1_epi8('0');
-        const __m128i c_a = _mm_set1_epi8('a');
-        const __m128i c_20 = _mm_set1_epi8(0x20);
-        const __m128i c_9 = _mm_set1_epi8(9);
-        const __m128i c_5 = _mm_set1_epi8(5);
-        const __m128i c_10 = _mm_set1_epi8(10);
-        const __m128i lo_nibble = _mm_set1_epi16(0x00F0);
-        __m128i valid = _mm_set1_epi8((char)0xFF);
-        do {
-            __m128i v = _mm_loadu_si128((const __m128i *)in);
-            /* '0'..'9' -> 0..9 */
-            __m128i d = _mm_sub_epi8(v, c_zero);
-            __m128i is_digit = _mm_cmpeq_epi8(_mm_min_epu8(d, c_9), d);
-            /* 'a'..'f' and 'A'..'F' -> 0..5 */
-            __m128i a = _mm_sub_epi8(_mm_or_si128(v, c_20), c_a);
-            __m128i is_alpha = _mm_cmpeq_epi8(_mm_min_epu8(a, c_5), a);
-            __m128i nib = _mm_or_si128(_mm_and_si128(is_digit, d),
-                                       _mm_and_si128(is_alpha, _mm_add_epi8(a, c_10)));
-            valid = _mm_and_si128(valid, _mm_or_si128(is_digit, is_alpha));
-            /* each 16-bit lane holds hi | lo << 8; fold to (hi << 4) | lo */
-            __m128i folded = _mm_or_si128(
-                _mm_and_si128(_mm_slli_epi16(nib, 4), lo_nibble), _mm_srli_epi16(nib, 8));
-            _mm_storel_epi64((__m128i *)out, _mm_packus_epi16(folded, folded));
-            in += 16;
-            out += 8;
-            nbytes -= 8;
-        } while (nbytes >= 8);
-        bad = (_mm_movemask_epi8(valid) != 0xFFFF) ? 0xFFu : 0u;
-    }
-#endif
-    for (Py_ssize_t i = 0; i < nbytes; i++) {
-        unsigned int hi = hb_hexval[in[2 * i]];
-        unsigned int lo = hb_hexval[in[2 * i + 1]];
-        bad |= hi | lo;
-        out[i] = (unsigned char)((hi << 4) | lo);
-    }
-    return bad <= 15;
-}
 
 /* Encode n bytes as 2*n lowercase hex characters. */
 static inline void
@@ -631,19 +473,19 @@ hb_new_generic(PyObject *cls, PyObject *val)
     else {
         PyObject *raw = PyObject_CallOneArg(hb_to_bytes, val);
         if (raw == NULL) {
-            return NULL;
+            HB_RETURN_FAIL("__new__");
         }
         PyObject *stack[2] = {cls, raw};
         res = PyObject_Vectorcall(hb_bytes_new, stack, 2, NULL);
         Py_DECREF(raw);
     }
     if (res == NULL) {
-        return NULL;
+        HB_RETURN_FAIL("__new__");
     }
     if (HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
         hb_type_error("faster_hexbytes.main.HexBytes", res);
         Py_DECREF(res);
-        return NULL;
+        HB_RETURN_FAIL("__new__");
     }
     return res;
 }
@@ -652,39 +494,19 @@ hb_new_generic(PyObject *cls, PyObject *val)
 static inline PyObject *
 hb_from_str(PyTypeObject *sub, PyObject *s)
 {
-#if PY_VERSION_HEX < 0x030C0000
-    if (HB_UNLIKELY(!PyUnicode_IS_READY(s))) {
-        return NULL;
+    const unsigned char *digits;
+    Py_ssize_t ndigits;
+    if (HB_UNLIKELY(!hb_hex_digits(s, &digits, &ndigits))) {
+        return NULL;   /* holds a character above U+00FF: never valid hex */
     }
-#endif
-    if (HB_UNLIKELY(PyUnicode_KIND(s) != PyUnicode_1BYTE_KIND)) {
-        return NULL;   /* contains a character above U+00FF: never valid hex */
-    }
-    const unsigned char *p = PyUnicode_1BYTE_DATA(s);
-    Py_ssize_t len = PyUnicode_GET_LENGTH(s);
-    if (len >= 2 && p[0] == '0' && (p[1] | 0x20) == 'x') {
-        p += 2;
-        len -= 2;
-    }
-    Py_ssize_t n = (len + 1) >> 1;
-    PyObject *op = hb_alloc_for(sub, n);
+    PyObject *op = hb_alloc_for(sub, (ndigits + 1) >> 1);
     if (HB_UNLIKELY(op == NULL)) {
         return NULL;   /* MemoryError is set */
     }
-    unsigned char *out = (unsigned char *)PyBytes_AS_STRING(op);
-    if (len & 1) {
-        /* odd length: left-pad with a zero nibble */
-        unsigned int lo = hb_hexval[*p++];
-        if (HB_UNLIKELY(lo > 15)) {
-            goto invalid;
-        }
-        *out++ = (unsigned char)lo;
-        len--;
-    }
-    if (HB_LIKELY(hb_hex_decode(out, p, len >> 1))) {
+    if (HB_LIKELY(hb_hex_decode_digits((unsigned char *)PyBytes_AS_STRING(op),
+                                       digits, ndigits))) {
         return op;
     }
-invalid:
     Py_DECREF(op);
     return NULL;
 }
@@ -703,90 +525,15 @@ hb_from_buffer(PyTypeObject *sub, const char *data, Py_ssize_t n)
 static inline PyObject *
 hb_from_int(PyTypeObject *sub, PyObject *val)
 {
-    int overflow = 0;
-    long long sv = PyLong_AsLongLongAndOverflow(val, &overflow);
-    if (overflow == 0) {
-        if (HB_UNLIKELY(sv < 0)) {
-            return NULL;   /* negative (or error): the original raises */
-        }
-        unsigned long long u = (unsigned long long)sv;
-        Py_ssize_t n = 1;
-        for (unsigned long long t = u >> 8; t; t >>= 8) {
-            n++;
-        }
-        PyObject *op = hb_alloc_for(sub, n);
-        if (HB_LIKELY(op != NULL)) {
-            unsigned char *out = (unsigned char *)PyBytes_AS_STRING(op);
-            for (Py_ssize_t i = n - 1; i >= 0; i--) {
-                out[i] = (unsigned char)(u & 0xFF);
-                u >>= 8;
-            }
-        }
-        return op;
+    hb_int st;
+    if (HB_UNLIKELY(!hb_int_open(val, &st))) {
+        return NULL;   /* negative, or too wide for this build: the original decides */
     }
-    if (overflow < 0) {
-        return NULL;   /* large negative: the original raises */
+    PyObject *op = hb_alloc_for(sub, st.nbytes);
+    if (HB_LIKELY(op != NULL)) {
+        hb_int_write(&st, (unsigned char *)PyBytes_AS_STRING(op));
     }
-#if PY_VERSION_HEX >= 0x030D0000
-    {
-        /*
-         * PyLong_AsNativeBytes fills the whole buffer it is handed, so the
-         * value is written right-aligned into `buf` using a small window
-         * first: 33 bytes hold everything below 2**256 plus the extra byte
-         * the function may ask for.  Wider values get the full 64 bytes.
-         */
-        enum { HB_INT_BUF = 64, HB_INT_FIRST = 33 };
-        const int flags = Py_ASNATIVEBYTES_BIG_ENDIAN | Py_ASNATIVEBYTES_UNSIGNED_BUFFER;
-        unsigned char buf[HB_INT_BUF];
-        Py_ssize_t size = HB_INT_FIRST;
-        Py_ssize_t need = PyLong_AsNativeBytes(val, buf + (HB_INT_BUF - HB_INT_FIRST),
-                                               HB_INT_FIRST, flags);
-        if (need > HB_INT_FIRST) {
-            /* the size reported for a too-small buffer includes a byte for the
-               sign, so a 512-bit value reports 65 here and 64 below */
-            if (need > HB_INT_BUF + 1) {
-                return NULL;   /* wider than 512 bits: let the original handle it */
-            }
-            size = HB_INT_BUF;
-            need = PyLong_AsNativeBytes(val, buf, HB_INT_BUF, flags);
-        }
-        if (need < 0) {
-            PyErr_Clear();
-            return NULL;
-        }
-        if (need > size) {
-            return NULL;   /* 513..519 bits: did not fit after all */
-        }
-        /* `need` bytes are enough for the value, so everything before them in
-           the window is zero; it can still be one more than the minimum */
-        Py_ssize_t skip = HB_INT_BUF - (need > 0 ? need : size);
-        while (skip < HB_INT_BUF - 1 && buf[skip] == 0) {
-            skip++;
-        }
-        return hb_from_buffer(sub, (const char *)buf + skip, HB_INT_BUF - skip);
-    }
-#else
-    {
-        size_t nbits = _PyLong_NumBits(val);
-        if (nbits == (size_t)-1 && PyErr_Occurred()) {
-            PyErr_Clear();
-            return NULL;
-        }
-        Py_ssize_t n = (Py_ssize_t)((nbits + 7) / 8);
-        PyObject *op = hb_alloc_for(sub, n);
-        if (op == NULL) {
-            return NULL;
-        }
-        if (_PyLong_AsByteArray((PyLongObject *)val,
-                                (unsigned char *)PyBytes_AS_STRING(op), (size_t)n,
-                                0 /* big endian */, 0 /* unsigned */) < 0) {
-            PyErr_Clear();
-            Py_DECREF(op);
-            return NULL;
-        }
-        return op;
-    }
-#endif
+    return op;
 }
 
 /* exact memoryview (or, on free-threaded builds, bytearray) through the buffer API */
@@ -815,8 +562,14 @@ hb_from_exporter(PyTypeObject *sub, PyObject *val)
  * otherwise a subclass that passed hb_plain_subclass().  Equivalent to the
  * original body (`type(val) is cls` / `bytes.__new__(cls, to_bytes(val))`)
  * for every input; only the route differs.
+ *
+ * Always inlined, so that each caller gets its own copy and, where `sub` is
+ * the constant NULL (every plain `HexBytes(val)`), the tests on it fold away.
+ * Left to its own judgement gcc 13 keeps a single shared copy that every call
+ * goes through; measured, that costs about 0.3 ns of a 23 ns
+ * `HexBytes("0x...")`.
  */
-static inline PyObject *
+HB_ALWAYS_INLINE PyObject *
 hb_construct_impl(PyTypeObject *sub, PyObject *val)
 {
     PyTypeObject *cls = (sub != NULL) ? sub : HexBytes_Type;
@@ -840,9 +593,10 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     }
     else if (vt == &PyBytes_Type) {
         op = hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
-        if (HB_LIKELY(op != NULL)) {
-            hb_set_hash(op, hb_get_hash(val));
+        if (HB_UNLIKELY(op == NULL)) {
+            HB_RETURN_FAIL("__new__");
         }
+        hb_set_hash(op, hb_get_hash(val));
         return op;
     }
     else if (vt == &PyLong_Type) {
@@ -850,16 +604,17 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     }
     else if (vt == &PyBool_Type) {
         op = hb_alloc_for(sub, 1);
-        if (HB_LIKELY(op != NULL)) {
-            PyBytes_AS_STRING(op)[0] = (val == Py_True);
+        if (HB_UNLIKELY(op == NULL)) {
+            HB_RETURN_FAIL("__new__");
         }
+        PyBytes_AS_STRING(op)[0] = (val == Py_True);
         return op;
     }
     else if (vt == &PyByteArray_Type) {
 #ifdef Py_GIL_DISABLED
         op = hb_from_exporter(sub, val);
 #else
-        return hb_from_buffer(sub, PyByteArray_AS_STRING(val), PyByteArray_GET_SIZE(val));
+        op = hb_from_buffer(sub, PyByteArray_AS_STRING(val), PyByteArray_GET_SIZE(val));
 #endif
     }
     else if (vt == &PyMemoryView_Type) {
@@ -868,13 +623,13 @@ hb_construct_impl(PyTypeObject *sub, PyObject *val)
     else if (PyBytes_Check(val) && hb_plain_bytes_copy(vt)) {
         /* an instance of some bytes subclass (upstream hexbytes.HexBytes, one
            of our subclasses, ...): bytes.__new__(cls, val) copies its buffer */
-        return hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
+        op = hb_from_buffer(sub, PyBytes_AS_STRING(val), PyBytes_GET_SIZE(val));
     }
     if (op != NULL) {
         return op;
     }
     if (HB_UNLIKELY(PyErr_Occurred())) {
-        return NULL;
+        HB_RETURN_FAIL("__new__");   /* out of memory for the new object */
     }
 generic:
     return hb_new_generic((PyObject *)cls, val);
@@ -892,82 +647,13 @@ hb_construct_sub(PyTypeObject *sub, PyObject *val)
     return hb_construct_impl(sub, val);
 }
 
-/* --- argument parsing for __new__, a port of mypyc's parser for "OO:__call__" --- */
-
-static PyObject *
-hb_find_keyword(PyObject *kwnames, PyObject *const *kwstack, PyObject *key)
-{
-    Py_ssize_t n = PyTuple_GET_SIZE(kwnames);
-    for (Py_ssize_t i = 0; i < n; i++) {
-        if (PyTuple_GET_ITEM(kwnames, i) == key) {
-            return kwstack[i];
-        }
-    }
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *kwname = PyTuple_GET_ITEM(kwnames, i);
-        if (PyUnicode_Check(kwname) && PyUnicode_Compare(kwname, key) == 0) {
-            return kwstack[i];
-        }
-    }
-    return NULL;
-}
-
-static HB_NOINLINE int
+/* wrong calls of __new__ get the TypeError mypyc's parser for "OO:__call__" raised */
+static int
 hb_parse_new_args(PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames,
                   PyObject **out)
 {
-    static const char fname[] = "__call__";
-    PyObject *const keywords[2] = {hb_kw_cls, hb_kw_val};
-    Py_ssize_t nkwargs = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
-    PyObject *const *kwstack = args + nargs;
-
-    if (nargs + nkwargs > 2) {
-        PyErr_Format(PyExc_TypeError, "%.200s() takes at most %d %sargument%s (%zd given)",
-                     fname, 2, (nargs == 0) ? "keyword " : "", "s", nargs + nkwargs);
-        return 0;
-    }
-    for (int i = 0; i < 2; i++) {
-        PyObject *current = NULL;
-        if (i < nargs) {
-            current = args[i];
-        }
-        else if (nkwargs) {
-            current = hb_find_keyword(kwnames, kwstack, keywords[i]);
-            if (current) {
-                --nkwargs;
-            }
-        }
-        if (current) {
-            out[i] = current;
-            continue;
-        }
-        PyErr_Format(PyExc_TypeError, "%.200s() missing required argument '%U' (pos %d)",
-                     fname, keywords[i], i + 1);
-        return 0;
-    }
-    if (nkwargs > 0) {
-        for (int i = 0; i < Py_MIN(nargs, 2); i++) {
-            if (hb_find_keyword(kwnames, kwstack, keywords[i])) {
-                PyErr_Format(PyExc_TypeError,
-                             "argument for %.200s() given by name ('%U') and position (%d)",
-                             fname, keywords[i], i + 1);
-                return 0;
-            }
-        }
-        for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(kwnames); j++) {
-            PyObject *keyword = PyTuple_GET_ITEM(kwnames, j);
-            int match = PySequence_Contains(hb_kwtuple, keyword);
-            if (match <= 0) {
-                if (!match) {
-                    PyErr_Format(PyExc_TypeError,
-                                 "'%S' is an invalid keyword argument for %.200s()",
-                                 keyword, fname);
-                }
-                return 0;
-            }
-        }
-    }
-    return 1;
+    PyObject *const names[2] = {hb_kw_cls, hb_kw_val};
+    return hb_parse_args("__call__", names, hb_kwtuple, 2, args, nargs, kwnames, out);
 }
 
 /* HexBytes.__new__(cls, val) -- a static method, as in the original class */
@@ -1056,10 +742,13 @@ hb_wrap_item(PyObject *self, PyObject *key, PyObject *item)
         res = PyObject_CallOneArg((PyObject *)cls, item);
     }
     Py_DECREF(item);
-    if (res != NULL && HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
+    if (res == NULL) {
+        HB_RETURN_FAIL("__getitem__");
+    }
+    if (HB_UNLIKELY(!PyObject_TypeCheck(res, HexBytes_Type))) {
         hb_type_error("faster_hexbytes.main.HexBytes", res);
         Py_DECREF(res);
-        return NULL;
+        HB_RETURN_FAIL("__getitem__");
     }
     return res;
 }
@@ -1083,7 +772,10 @@ hb_subscript(PyObject *self, PyObject *key)
 {
     if (!PySlice_Check(key) || HB_UNLIKELY(!hb_fast_enabled)) {
         PyObject *item = PyBytes_Type.tp_as_mapping->mp_subscript(self, key);
-        if (item == NULL || PyLong_Check(item)) {
+        if (HB_UNLIKELY(item == NULL)) {
+            HB_RETURN_FAIL("__getitem__");
+        }
+        if (PyLong_Check(item)) {
             return item;
         }
         return hb_wrap_item(self, key, item);
@@ -1093,7 +785,7 @@ hb_subscript(PyObject *self, PyObject *key)
        only then look at the class, in the order the original does */
     Py_ssize_t start, stop, step;
     if (PySlice_Unpack(key, &start, &stop, &step) < 0) {
-        return NULL;
+        HB_RETURN_FAIL("__getitem__");
     }
     Py_ssize_t n = PySlice_AdjustIndices(PyBytes_GET_SIZE(self), &start, &stop, step);
     if (n < 0) {
@@ -1115,14 +807,15 @@ hb_subscript(PyObject *self, PyObject *key)
         /* cls(slice), whatever cls makes of it */
         PyObject *item = PyBytes_FromStringAndSize(NULL, n);
         if (item == NULL) {
-            return NULL;
+            HB_RETURN_FAIL("__getitem__");
         }
         hb_copy_slice(PyBytes_AS_STRING(item), src, start, step, n);
         return hb_wrap_item(self, key, item);
     }
-    if (HB_LIKELY(op != NULL)) {
-        hb_copy_slice(PyBytes_AS_STRING(op), src, start, step, n);
+    if (HB_UNLIKELY(op == NULL)) {
+        HB_RETURN_FAIL("__getitem__");
     }
+    hb_copy_slice(PyBytes_AS_STRING(op), src, start, step, n);
     return op;
 }
 
@@ -1130,19 +823,22 @@ hb_subscript(PyObject *self, PyObject *key)
  * __repr__ / to_0x_hex
  * ---------------------------------------------------------------------- */
 
-/* `prefix + self.hex() + suffix`, through the dynamic `self.hex()` lookup */
+/*
+ * `prefix + self.hex() + suffix`, through the dynamic `self.hex()` lookup.
+ * `function` is the method this is done for: the name an error is reported under.
+ */
 static HB_NOINLINE PyObject *
-hb_hex_generic(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
+hb_hex_generic(PyObject *self, const char *function, const char *prefix, Py_ssize_t prefix_len,
                const char *suffix, Py_ssize_t suffix_len)
 {
     PyObject *hex = PyObject_CallMethodNoArgs(self, hb_str_hex);
     if (hex == NULL) {
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     if (!PyUnicode_Check(hex)) {
         hb_type_error("str", hex);
         Py_DECREF(hex);
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     PyObject *res = NULL;
     int direct = PyUnicode_CheckExact(hex);
@@ -1164,6 +860,9 @@ hb_hex_generic(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
         res = PyUnicode_FromFormat("%s%U%s", prefix, hex, suffix);
     }
     Py_DECREF(hex);
+    if (res == NULL) {
+        HB_RETURN_FAIL(function);
+    }
     return res;
 }
 
@@ -1191,16 +890,17 @@ hb_plain_hex(PyObject *self)
 }
 
 static inline PyObject *
-hb_hex_direct(PyObject *self, const char *prefix, Py_ssize_t prefix_len,
+hb_hex_direct(PyObject *self, const char *function, const char *prefix, Py_ssize_t prefix_len,
               const char *suffix, Py_ssize_t suffix_len)
 {
     Py_ssize_t n = PyBytes_GET_SIZE(self);
     if (HB_UNLIKELY(n > (PY_SSIZE_T_MAX - prefix_len - suffix_len) / 2)) {
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        HB_RETURN_FAIL(function);
     }
     PyObject *res = PyUnicode_New(prefix_len + 2 * n + suffix_len, 127);
     if (HB_UNLIKELY(res == NULL)) {
-        return NULL;
+        HB_RETURN_FAIL(function);
     }
     unsigned char *p = PyUnicode_1BYTE_DATA(res);
     memcpy(p, prefix, (size_t)prefix_len);
@@ -1213,18 +913,18 @@ static PyObject *
 hb_repr(PyObject *self)
 {
     if (HB_LIKELY(hb_plain_hex(self))) {
-        return hb_hex_direct(self, "HexBytes('0x", 12, "')", 2);
+        return hb_hex_direct(self, "__repr__", "HexBytes('0x", 12, "')", 2);
     }
-    return hb_hex_generic(self, "HexBytes('0x", 12, "')", 2);
+    return hb_hex_generic(self, "__repr__", "HexBytes('0x", 12, "')", 2);
 }
 
 static PyObject *
 hb_to_0x_hex(PyObject *self, PyObject *Py_UNUSED(ignored))
 {
     if (HB_LIKELY(hb_plain_hex(self))) {
-        return hb_hex_direct(self, "0x", 2, "", 0);
+        return hb_hex_direct(self, "to_0x_hex", "0x", 2, "", 0);
     }
-    return hb_hex_generic(self, "0x", 2, "", 0);
+    return hb_hex_generic(self, "to_0x_hex", "0x", 2, "", 0);
 }
 
 /* ------------------------------------------------------------------------
@@ -1247,9 +947,13 @@ hb_reduce(PyObject *self, PyObject *Py_UNUSED(ignored))
         }
     }
     if (raw == NULL) {
-        return NULL;
+        HB_RETURN_FAIL("__reduce__");
     }
-    return Py_BuildValue("(O(ON))", hb_bytes_new, (PyObject *)Py_TYPE(self), raw);
+    PyObject *res = Py_BuildValue("(O(ON))", hb_bytes_new, (PyObject *)Py_TYPE(self), raw);
+    if (res == NULL) {
+        HB_RETURN_FAIL("__reduce__");
+    }
+    return res;
 }
 
 /* ------------------------------------------------------------------------
@@ -1427,28 +1131,16 @@ hb_import_attr(const char *module, const char *attr)
 }
 
 static int
-hb_env_disabled(void)
-{
-    PyObject *os = PyImport_ImportModule("os");
-    if (os == NULL) {
-        return -1;
-    }
-    PyObject *value = PyObject_CallMethod(os, "getenv", "s", "FASTER_HEXBYTES_DISABLE_FASTPATH");
-    Py_DECREF(os);
-    if (value == NULL) {
-        return -1;
-    }
-    int truthy = PyObject_IsTrue(value);
-    Py_DECREF(value);
-    return truthy;
-}
-
-static int
 hb_init_type(PyObject *module)
 {
     PyObject *base = NULL, *bases = NULL, *name = NULL;
     PyTypeObject *tp = NULL;
     int disabled;
+
+    hb_globals = Py_XNewRef(PyModule_GetDict(module));
+    if (hb_globals == NULL) {
+        goto error;
+    }
 
 #define HB_INTERN(var, text)                              \
     do {                                                  \
@@ -1458,8 +1150,6 @@ hb_init_type(PyObject *module)
     HB_INTERN(hb_str_hex, "hex");
     HB_INTERN(hb_str_new, "__new__");
     HB_INTERN(hb_str_bytes, "__bytes__");
-    HB_INTERN(hb_str_module, "__module__");
-    HB_INTERN(hb_str_qualname, "__qualname__");
     HB_INTERN(hb_kw_cls, "cls");
     HB_INTERN(hb_kw_val, "val");
 #undef HB_INTERN
